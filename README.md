@@ -50,16 +50,23 @@ History reads the checkout as it is and never fetches. Opening branches, startin
 
 The header of a changed file's diff shows **Open in nvim** or **Open file**, depending on whether the optional `tmr-nvim` mod is installed. The button is hidden for files that are not on disk, such as deletions.
 
-- With `tmr-nvim`, the file opens in the tab's Neovim pane. The extension keeps one Neovim per tab, started beside the tab's panes, and opens the file over Neovim's own RPC, so it works whatever mode Neovim is in. The pane gets the keyboard, its left border moves 320 px so the editor starts wider than a half split, and the TMR panel narrows to 600 px while the pane is shown. The panel takes its width back when Neovim closes. `tmr-nvim` needs Neovim only; it does not use herdr-nvim.
+- With `tmr-nvim`, the file opens in the tab's Neovim pane. The extension keeps one Neovim per tab, started beside the whole tab, and opens the file over Neovim's own RPC, so it works whatever mode Neovim is in. The pane gets the keyboard, its left border moves 320 px so the editor starts wider than a half split, and the TMR panel narrows to 600 px while the pane is shown. The panel takes its width back when Neovim closes.
 - Without `tmr-nvim`, TMR opens its own viewer: a dialog with the file's text, line numbers and syntax colors, read-only. Binary files and files that are gone are reported instead.
 
-`tmr-nvim` reads `~/.config/tmr-nvim/config.json`, which is optional:
+`tmr-nvim` also fills the Files panel with its own file tree, and it is a port of [herdr-nvim](https://github.com/ChmaraX/herdr-nvim)'s mod without its binary: the tree, the panel controller, the preview, the picker, the cards and the Neovim-side Lua plugin. It reads `~/.config/tmr-nvim/config.json`, which is optional:
 
 ```json
-{ "nvim": "C:/Users/me/scoop/apps/neovim/current/bin/nvim.exe", "widen": 320 }
+{
+  "nvim": "C:/Users/me/scoop/apps/neovim/current/bin/nvim.exe",
+  "widen": 320,
+  "tree": "native",
+  "position": "right",
+  "max_files": 20,
+  "mermaid": "mmdc"
+}
 ```
 
-`nvim` defaults to `nvim` on the PATH visible to Herdr. `widen` is how far a new pane's left border moves; `0` leaves the split as it is. See [EXTENSIONS.md](EXTENSIONS.md) for the contract TMR and its extensions follow.
+`nvim` defaults to `nvim` on the PATH visible to Herdr. `widen` is how far a new pane's left border moves; `0` leaves the split as it is. `tree` is `"native"` for this tree or `"nvim"` for Neovim's own explorer, `position` is where Neovim opens beside the tab, `max_files` how many rows the picker lists, `mermaid` the command that draws Mermaid diagrams. See [EXTENSIONS.md](EXTENSIONS.md) for the whole list and for the contract TMR and its extensions follow.
 
 ### Shortcuts
 
@@ -71,28 +78,30 @@ Both installer scripts add a floating block that keeps a copy of `tmr-nvim` list
 "alt-shift-e": "tmr-nvim.reveal"
 ```
 
-- **toggle** shows the tab's Neovim pane and the Files panel, or parks both when the pane is shown. A parked Neovim keeps running, so its buffers come back with the next toggle.
-- **pick** opens a dialog listing the file paths in the tab's terminal output and its Git changes. Filter the list, then press Enter or click a file to open it in Neovim.
-- **reveal** shows the Files panel with the file Neovim has open selected and scrolled into view.
+- **toggle** opens or closes the Files panel and the tab's Neovim together. A parked Neovim keeps running, so its buffers come back with the next toggle.
+- **pick** opens a dialog listing the files the tab's agent worked on, from the log the agent keeps, then the Git changes no log names, then the paths on its screen. Typing searches the whole repository. Enter or a click opens the file in Neovim at the line the agent touched.
+- **reveal** shows the Files panel and gives the tree the keyboard on the file Neovim has open.
 
-`mods/tmr-nvim/nvim/tmr-nvim.lua` maps `<leader>e` and `<leader>E` to **toggle** and **reveal** from inside Neovim. Add `vim.opt.runtimepath:append(vim.fn.expand("~/.config/herdr-app/mods/tmr-nvim/nvim"))` to your Neovim configuration to load it.
+Inside Neovim, the mod's Lua plugin maps `<leader>e` to **toggle** and `<leader>E` to **reveal**, and adds code annotations: `<leader>ac` comment, `<leader>al` list, `<leader>as` paste into the agent, `<leader>aS` send and submit, `<leader>ai` reference a line at the agent's cursor (`:Tmr comment|list|send|submit|ref`). The tab's Neovim loads the plugin by itself. For a Neovim you start yourself, add `vim.opt.runtimepath:append(vim.fn.expand("~/.config/herdr-app/mods/tmr-nvim/nvim"))` to your configuration.
 
-## Open a file from the Files panel
+## The Files panel
 
-`Install-Files.ps1` puts a copy of Herdr's Files mod in the layout's Files slot that opens files in Neovim through `tmr-nvim`. With `tmr-nvim` installed, a left click on a file opens it in the tab's Neovim pane, a right click shows Herdr's read-only preview, and the preview's header has **Open in nvim**. Without `tmr-nvim` a left click previews the file, as Herdr ships it.
+`Install-Files.ps1` puts `tmr-nvim`'s file tree in the layout's Files slot and points the pane header at `tmr-nvim-header`, which is the layout's own header plus a **Preview** / **Source** button on the tab's Neovim pane.
 
 ```powershell
 .\Install-Files.ps1
 ```
 
-The script clones the shipped `files` mod as `tmr-files`, patches it, checks it, and points the active custom layout's Files block at it. When it finds herdr-nvim's floating block in the layout it removes that too, so herdr-nvim can be taken out afterwards: move `mods/herdr-nvim` and `mods/herdr-nvim-header` out of the mods folder and drop its key bindings. Run the script again after a Herdr update to regenerate the copy.
+The tree is rooted at the tab's folder and follows the file Neovim shows. Opening a file shows it in the tab's Neovim, which takes the keyboard. It has LazyVim's explorer keys, and `?` lists them all. File operations go through the tab's Neovim, so a rename takes the open buffer with it and a delete closes it; anything outside the tab's folder asks first. **Preview** renders Markdown, images and SVGs in Neovim's place, and **Source** brings Neovim back.
+
+The script checks the mod, backs the layout up, and writes the layout file it points at when the layout is a link into a dotfiles checkout. It replaces an earlier `tmr-files` copy of Herdr's Files mod in that slot and removes herdr-nvim's floating block when it finds one. Run it with `-KeepPaneHeader` to leave the pane header alone.
 
 ## Requirements
 
 - Herdr Desktop with the Desktop mod API. Verified on version 0.1.21 for Windows.
 - A local Windows Herdr space inside a TMR workspace.
 - `git` on the path visible to Herdr for Git checkouts. Branch switching uses `git switch`. Install `svn` as well for SVN checkouts.
-- Neovim on the path visible to Herdr for the optional `tmr-nvim` mod.
+- Neovim 0.10 or newer on the path visible to Herdr for the optional `tmr-nvim` mod. The mod installs nothing: without Neovim it says what to install and where to set `nvim`.
 
 ## Install
 
@@ -104,7 +113,7 @@ $herdrHome = if ($env:HERDR_APP_HOME) {
 } else {
     Join-Path $env:USERPROFILE '.config\herdr-app'
 }
-foreach ($mod in 'tmr', 'tmr-nvim') {
+foreach ($mod in 'tmr', 'tmr-nvim', 'tmr-nvim-header') {
     $destination = Join-Path $herdrHome "mods\$mod"
     New-Item -ItemType Directory -Path $destination -Force | Out-Null
     Copy-Item -Path ".\mods\$mod\*" -Destination $destination -Recurse -Force
@@ -152,4 +161,4 @@ See [RECIPE.md](RECIPE.md) for the build brief and a preview of the mod.
 
 ## License
 
-This mod is distributed under the [MIT License](LICENSE). The bundled YAML parser, [js-yaml](https://github.com/nodeca/js-yaml) 5.6.0, uses the [MIT License](mods/tmr/vendor/yaml.js-LICENSE). The bundled XML parser, [@rgrove/parse-xml](https://github.com/rgrove/parse-xml) 5.2.0, uses the [ISC License](mods/tmr/vendor/xml.js-LICENSE).
+This mod is distributed under the [MIT License](LICENSE). The bundled YAML parser, [js-yaml](https://github.com/nodeca/js-yaml) 5.6.0, uses the [MIT License](mods/tmr/vendor/yaml.js-LICENSE). The bundled XML parser, [@rgrove/parse-xml](https://github.com/rgrove/parse-xml) 5.2.0, uses the [ISC License](mods/tmr/vendor/xml.js-LICENSE). `mods/tmr-nvim` is ported from [herdr-nvim](https://github.com/ChmaraX/herdr-nvim) by Adam Chmara, which uses the [MIT License](mods/tmr-nvim/LICENSE-herdr-nvim).

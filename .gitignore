@@ -1,0 +1,4 @@
+# What tmr-nvim writes at run time under an installed mod: the state files and
+# requests it exchanges with Neovim, the answers to file operations, and the
+# previews' pictures.
+mods/tmr-nvim/.cache/

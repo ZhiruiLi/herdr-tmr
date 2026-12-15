@@ -4,7 +4,7 @@ TMR is the host mod. An extension is another mod folder in this repository that 
 
 ## Why separate mods
 
-Herdr loads each folder under `mods/` as its own mod, and a mod cannot import another mod's files. The two sides talk through overlay props, terminal labels and Herdr shared state. One repository can ship several mods: `mods/tmr` and `mods/tmr-nvim` are copied side by side, and a person can leave `tmr-nvim` out.
+Herdr loads each folder under `mods/` as its own mod, and a mod cannot import another mod's files. The two sides talk through overlay props, terminal labels and Herdr shared state. One repository can ship several mods: `mods/tmr`, `mods/tmr-nvim` and `mods/tmr-nvim-header` are copied side by side, and a person can leave the Neovim ones out.
 
 ## The contract
 
@@ -21,7 +21,7 @@ State that TMR reads back is published on the terminal instead of in shared keys
 
 | What | Where |
 |---|
-| The tab's editor terminal | label `tmr-nvim.tab=<tab id>` |
+| The tab's editor terminal | labels `tmr-nvim.tab=<tab id>` and `tmr-nvim.sidebar=<tab id>` |
 | The address the editor listens on | label `tmr-nvim.addr=<address>` |
 
 TMR reads `terminals()` and `panes()` for those labels. While the focused tab shows such a pane, the TMR panel narrows to 600 px and sets `shared("tmr.panel.compact")`; it takes the width back when the pane goes. The toolbar mod leaves the panel alone while that key is set.
@@ -32,30 +32,53 @@ An extension that needs key bindings keeps a copy in the layout with `{ role: "c
 
 ## tmr-nvim
 
-Opens a TMR file in a Neovim pane of the tab.
+The tab's Neovim and the Files panel's file tree. It is a port of [herdr-nvim](https://github.com/ChmaraX/herdr-nvim)'s mod (MIT) without its binary: what the launcher did is done by the mod in JavaScript and by a Lua plugin inside Neovim.
 
-- Requests: `{ action: "open", tab, path, line?, column? }` opens a file, starting the tab's Neovim when it has none. `{ action: "close", tab }` ends it.
-- Key commands: `toggle` shows the tab's Neovim pane and the Files panel, or parks both when the pane is shown, keeping the Neovim process and its buffers. `pick` opens the file picker. `reveal` shows the Files panel on the file Neovim has open.
-- The pane: one Neovim per tab, split to the right of TMR's own pane in a TMR tab and of the focused pane otherwise, labelled, focused, and widened by `widen` px.
-- The editor: started with `--listen <address>`, a named pipe on Windows and a socket in `/tmp` elsewhere. Files open with `nvim --server <address> --remote-expr "execute('edit ' . fnameescape('…'))"`, so the running Neovim opens them in any mode.
-- Finding it again: by the labels, or by the address in its argv when a label was lost. A parked Neovim (no pane) is brought back with `terminal.keep`.
-- The picker: the paths in the focused terminal's output, read with `hc read`, then the Git changes in its folder. The dialog filters them and opens the chosen one.
-- Reveal: a terminal Neovim prints nothing for `--remote-expr`, so it writes `expand('%:p')` to `~/.cache/tmr-nvim/current`, and `tmr-files` receives the path through `shared("tmr-files.reveal")` as `{ path, n }`.
-- Settings: `~/.config/tmr-nvim/config.json` with `nvim` (default: `nvim` on PATH) and `widen` (default: `320`, `0` leaves the split alone).
+- **Requests** (the popup): `{ action: "open", tab, path, line?, column? }` opens a file, starting the tab's Neovim when it has none. `{ action: "toggle", tab }` does what the Files button does. `{ action: "close", tab }` ends it.
+- **Key commands**: `toggle` opens or closes the tree and the tab's Neovim together; `pick` opens the file picker; `reveal` gives the tree the keyboard on Neovim's file; `files` opens or closes the tab's Neovim alone; `swap:<tab>:<file>` shows a preview in Neovim's place; `welcome` shows the welcome card again. A command may name its tab (`toggle:<tab>`).
+- **The pane**: one Neovim per tab, beside the whole tab. The mod splits the tab's root node, which it reads from herdr-core's layout document (`hc connect`, `doc.get`), so the editor runs full height next to every pane; without that document it splits the focused pane. The terminal is labelled, focused, and its left border moves `widen` px.
+- **The editor**: started with `--listen <address>` (a named pipe on Windows, a socket in `/tmp` elsewhere) and `--cmd "lua require('tmr-nvim').start('<tab>', '<cache>')"`, which puts the mod's `nvim/` folder on `runtimepath` and starts the Lua side. Files open with `nvim --server <address> --remote-expr "execute('edit ' . fnameescape('…'))"`, so the running Neovim opens them in any mode. A parked Neovim (no pane) comes back with `terminal.keep`.
+- **File operations** run in the tab's Neovim (`nvim/lua/tmr-nvim/fs.lua`), so buffers, unsaved edits and language servers follow. A terminal Neovim prints nothing for `--remote-expr`, so the mod writes the request to `<appHome>/mods/tmr-nvim/.cache/fs/<id>.json`, Neovim writes `<id>.json.out`, and the mod reads it.
+- **The tree** (the Files panel's slot): the tab's folder with Git marks, LazyVim's explorer keys (`j`/`k`/`g`/`G`/`l`/`⏎`/`h`, `/` find, `a` new, `r` rename, `m` move, `c` copy, `d` delete, `y`/`p`, `o` system open, `H` hidden, `I` ignored, `Z` collapse, `u` reload, `?` key list, `.`/`⌫`/`~` root), multi-select with Tab, paths dragged into terminals, a row under the header for a file Neovim shows outside the root, and a confirmation for anything outside the tab's folder.
+- **The controller** (a floating block): the panel and the tab's Neovim open and close together, whichever changed last; the tree key hides the tree and keeps Neovim; a preview swapped into Neovim's place is remembered per tab.
+- **Preview**: on Neovim's pane header, **Preview** renders Markdown, images and SVGs in Neovim's place; **Source** brings Neovim back. Images are copied into `mods/tmr-nvim/.cache` because a mod's `fs` reads only inside the home folder. Mermaid blocks are drawn by the Mermaid CLI (`mmdc`, or the command `mermaid` names); without it a diagram shows its code and what went wrong.
+- **The picker**: the files the focused agent and its sub-agents worked on, from the log the agent keeps (pi, Claude Code, Codex, agents started with `hc run`), then Git changes no log names, then the paths on the agent's screen. Typing fuzzy-searches the whole repo. ⏎ opens the file at the line the agent touched.
+- **Cards**: the welcome card with the person's own keys, and "Neovim is needed". tmr-nvim installs nothing: the card says what to install and where to set `nvim`.
+- **Terminal links**: `link.js` opens a Ctrl/Cmd-clicked path in that tab's Neovim, at the line the click names or the newest line the terminal's text names for it. A layout takes these by naming the mod in `link_handlers`.
+- **The Lua side** (`nvim/lua/tmr-nvim`, also loaded in a Neovim the person starts themselves): code annotations (`:Tmr comment|list|send|submit|ref`, `<leader>ac`/`al`/`as`/`aS`/`ai`, with `:Herdr` kept as an alias), agent resolution and sending through `hc`, the tree key (`<leader>e`) and `<leader>E`, the state file and the file operations.
+- **Settings**: `~/.config/tmr-nvim/config.json`, all optional.
 
-It depends on Neovim only. It does not use herdr-nvim or its launcher. `mods/tmr-nvim/nvim/tmr-nvim.lua` is the optional Neovim side: `<leader>e` and `<leader>E` call `toggle` and `reveal` through `herdr-app do`.
+```json
+{
+  "nvim": "nvim",
+  "nvim_env": ["NVIM_APPNAME=myapp"],
+  "tree": "native",
+  "tree_key": "<leader>e",
+  "position": "right",
+  "swap_direction": "down",
+  "widen": 320,
+  "max_files": 20,
+  "mermaid": "mmdc"
+}
+```
 
-## tmr-files
+`tree` is `"native"` (this tree) or `"nvim"` (Neovim's own explorer, no Files button). `position` is where Neovim opens beside the tab, `swap_direction` how a Preview / Source swap splits its pane, `widen` how far a new pane's left border moves, `max_files` how many rows the picker lists.
 
-Herdr's Files mod, cloned and patched by `Install-Files.ps1`, so that the Files panel opens files through `tmr-nvim`. It is the same caller as TMR: a left click on a file sends the same `open` request with the focused tab and the file's absolute path, and a right click keeps Herdr's read-only preview. It finds the extension the same way, by reading `mods/tmr-nvim/mod.json`, and previews files when the extension is missing. Because it is generated from the shipped mod, the repository holds the patch script and not the copy.
+- **Scripts** (`mods/tmr-nvim/scripts`): `fs.ps1` and `fs.sh` list a folder (links followed, Windows' Hidden attribute known), walk a folder for files, answer which paths exist, and copy a file the mod may not read into the cache. `Install-Panel.ps1` and `Install-Files.ps1` copy them with the mod.
+
+It needs Neovim 0.10 or newer on the path Herdr sees, or a path in `nvim`. It does not use herdr-nvim or its launcher.
+
+## tmr-nvim-header
+
+The layout's pane header with one more button: **Preview** on the tab's Neovim pane while its file is Markdown, an image or an SVG, and **Source** on the preview pane. `Install-Files.ps1` points the layout's pane header at it and copies the header mod it replaces into `pane-base.js`, since a mod cannot import another mod's files. Every other pane's header is unchanged.
 
 ## Without an extension
 
 **Open file** shows TMR's own viewer: a dialog with a read-only code view of the file on disk, with line numbers and syntax colors. It reports binary files and files that are gone. It has no editing and no diff; the diff is already in TMR.
 
-## What is not here
+## Credits
 
-herdr-nvim has keyboard navigation and file operations in its tree, a fuzzy file find, a Preview/Source swap that renders Markdown and Mermaid, a key-help dialog, welcome and install cards, and an nvim-side Lua plugin for agents, comments and prompts. TMR already lists files, shows diffs and browses history, and `tmr-files` is Herdr's own tree, so `tmr-nvim` covers opening files in Neovim, the pane Neovim lives in, the toggle, the picker and reveal. The rest would mean a second file tree and a second set of nvim commands inside TMR, both of which would drift from herdr-nvim.
+The tree, the controller, the preview, the cards and dialogs, the picker and the Lua plugin are ported from [herdr-nvim](https://github.com/ChmaraX/herdr-nvim) by Adam Chmara, MIT licensed; the notice is in [mods/tmr-nvim/LICENSE-herdr-nvim](mods/tmr-nvim/LICENSE-herdr-nvim).
 
 ## Next
 

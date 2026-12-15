@@ -1,12 +1,17 @@
 [CmdletBinding()]
 param(
     [ValidatePattern('^[A-Za-z0-9_-]*$')]
-    [string]$Layout
+    [string]$Layout,
+    # Leave the layout's pane header as it is (no Preview / Source button on nvim's pane).
+    [switch]$KeepPaneHeader
 )
 
-# Puts a copy of Herdr's Files mod in the layout's Files slot that opens a file in the tab's
-# Neovim pane through the optional tmr-nvim mod. A left click opens Neovim, a right click keeps
-# Herdr's read-only preview, and without tmr-nvim a left click previews too.
+# Puts tmr-nvim's file tree in the layout's Files slot, adds the floating block that listens for
+# tmr-nvim's key commands, and points the pane header at tmr-nvim-header, which is the layout's own
+# header plus a Preview / Source button on the tab's nvim pane.
+#
+# Earlier versions of this script put a patched copy of Herdr's Files mod (tmr-files) in that slot;
+# the tree replaces it. The mod itself is left where it is: nothing in the layout uses it any more.
 
 $ErrorActionPreference = 'Stop'
 $herdrHome = if ($env:HERDR_APP_HOME) {
@@ -49,157 +54,32 @@ function Find-Node($node, $id) {
     }
 }
 
-$filesMod = 'tmr-files'
+# The first node with a pane header (the block the tabs' panes are drawn in).
+function Find-PaneHeader($node) {
+    if ($node.content -is [pscustomobject] -and $node.content.pane -is [pscustomobject] -and
+        $node.content.pane.header -is [pscustomobject] -and $node.content.pane.header.content -is [pscustomobject] -and
+        $node.content.pane.header.content.mod) {
+        return $node.content.pane.header.content
+    }
+    foreach ($child in $node.children) {
+        if ($child -is [pscustomobject]) {
+            $found = Find-PaneHeader $child
+            if ($found) { return $found }
+        }
+    }
+}
+
 $stack = Find-Node $tree 'panel-body'
 $entry = if ($stack) { Find-Node $stack 'files' } else { $null }
-if (!$entry -or $entry.type -ne 'block' -or $entry.content.mod -notin 'files', $filesMod, 'herdr-nvim') {
-    throw "Layout '$Layout' needs a Files block in its panel-body stack (mod files, $filesMod or herdr-nvim)."
+if (!$entry -or $entry.type -ne 'block' -or $entry.content.mod -notin 'files', 'tmr-files', 'herdr-nvim', 'tmr-nvim') {
+    throw "Layout '$Layout' needs a Files block in its panel-body stack (mod files, tmr-files, herdr-nvim or tmr-nvim)."
 }
 
-$basePath = Join-Path $herdrHome 'mods/files/main.js'
-$baseSource = [IO.File]::ReadAllText($basePath).Replace("`r`n", "`n")
-$source = $baseSource
-
-function Replace-Once([string]$code, [string]$before, [string]$after) {
-    $index = $code.IndexOf($before, [StringComparison]::Ordinal)
-    if ($index -lt 0 -or $index -ne $code.LastIndexOf($before, [StringComparison]::Ordinal)) {
-        throw 'This version of Herdr files has a different structure. Nothing was changed.'
-    }
-    return $code.Remove($index, $before.Length).Insert($index, $after)
+$nvimMod = Join-Path $herdrHome 'mods/tmr-nvim'
+if (!(Test-Path -LiteralPath (Join-Path $nvimMod 'mod.json'))) {
+    throw "Install the tmr-nvim mod first (copy mods/tmr-nvim into $herdrHome\mods)."
 }
-
-$source = Replace-Once $source 'import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props } from "herdr";' 'import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props, appHome, openOverlay } from "herdr";'
-$source = Replace-Once $source "    this.refresh(cx);`n    cx.timer.every(500, cx => this.refreshIfDue(cx));" @'
-    this.refresh(cx);
-    // The optional tmr-nvim extension: its folder says whether a file click opens Neovim.
-    cx.spawn(async cx => {
-      this.nvim = await readTextFile(appHome() + "/mods/tmr-nvim/mod.json").then(text => text !== null, () => false);
-      cx.notify();
-    });
-    cx.timer.every(500, cx => this.refreshIfDue(cx));
-'@
-$source = Replace-Once $source '.on_click((_e, cx) => entry.dir ? this.toggle(path, cx) : this.show(path, cx))' @'
-.on_click((_e, cx) => entry.dir ? this.toggle(path, cx) : this.nvim ? this.openInNvim(path) : this.show(path, cx))
-        .on_mouse_down("right", (_e, cx) => { if (!entry.dir) this.show(path, cx); })
-'@
-$source = Replace-Once $source '  show(path, cx) {' @'
-  // The tmr-nvim extension: open the file in the focused tab's Neovim pane.
-  openInNvim(path) {
-    const tab = focused()?.tab;
-    if (!tab) return;
-    openOverlay({ mod: "tmr-nvim", kind: "popup", at: "pointer", frame: "none", width: 1, height: 1,
-      props: { request: { action: "open", tab, path: under(this.root, path) } } });
-  }
-
-  show(path, cx) {
-'@
-$source = Replace-Once $source '.child((bare ? div().font_medium() : div().font_semibold()).child("Files"))' @'
-.child((bare ? div().font_medium() : div().font_semibold()).child("Files"))
-        .when(Boolean(this.file) && this.nvim, el => el.child(div().id("files-nvim").px(8).py(2).rounded(5).text_size(12).bg(t.raised).text_color(t.foreground)
-          .hover(s => s.bg(t.hover)).cursor_pointer().on_click(() => this.openInNvim(this.file)).child("Open in nvim")))
-'@
-$source = Replace-Once $source 'import { v_flex, h_flex, Editor, EditorState } from "gpui-base";' 'import { v_flex, h_flex, Editor, EditorState, ScrollHandle } from "gpui-base";'
-$source = Replace-Once $source 'import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props, appHome, openOverlay } from "herdr";' 'import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props, appHome, openOverlay, shared } from "herdr";'
-$source = Replace-Once $source '    this.saved = new Map();' @'
-    this.saved = new Map();
-    this.scroll = ScrollHandle.new(); this.selected = null; this.revealSeen = 0; this.revealPending = false; this.rowIndex = new Map();
-'@
-$source = Replace-Once $source '  rows(prefix, depth, out, t) {' @'
-  rows(prefix, depth, out, t) {
-    if (depth === 0) this.rowIndex = new Map();
-'@
-$source = Replace-Once $source 'const path = prefix ? `${prefix}/${entry.name}` : entry.name, open = this.folders.has(path), mark = this.marks[under(this.root, path)];' 'const path = prefix ? `${prefix}/${entry.name}` : entry.name, open = this.folders.has(path), mark = this.marks[under(this.root, path)]; this.rowIndex.set(path, out.length);'
-$source = Replace-Once $source "      if (entry.dir && open) this.rows(path, depth + 1, out, t);`n    }`n    return out;" @'
-      if (entry.dir && open) this.rows(path, depth + 1, out, t);
-    }
-    // Stand on the revealed file once its row exists.
-    if (depth === 0 && this.revealPending && !this.file && this.rowIndex.has(this.selected)) {
-      this.scroll.scroll_to_item(this.rowIndex.get(this.selected));
-      this.revealPending = false;
-    }
-    return out;
-'@
-$source = Replace-Once $source '.rounded(7).cursor_pointer().hover(s => s.bg(t.hover))' '.rounded(7).cursor_pointer().when(path === this.selected, el => el.bg(t.selected)).hover(s => s.bg(t.hover))'
-$source = Replace-Once $source '    const t = theme();' @'
-    const t = theme();
-    this.followReveal(cx);
-'@
-$source = Replace-Once $source 'v_flex().id("files-tree").flex_1().min_h(0).overflow_y_scrollbar().p(6)' 'v_flex().id("files-tree").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.scroll).p(6)'
-$source = Replace-Once $source '  show(path, cx) {' @'
-  // tmr-nvim's reveal (alt-shift-e): open the folders down to nvim's file and stand on its row.
-  revealTo(path, cx) {
-    this.revealPending = false;
-    const root = this.root;
-    if (!root || !path) return;
-    const norm = value => value.replace(/\\/g, "/").replace(/\/+$/, "");
-    const lower = value => window()?.platform === "windows" ? value.toLowerCase() : value;
-    const from = norm(root), to = norm(path);
-    if (lower(to) === lower(from) || !lower(to).startsWith(lower(from) + "/")) {
-      this.error = "Neovim's file is outside this folder.";
-      this.revealNote = true;
-      return;
-    }
-    if (this.revealNote) {
-      this.error = null;
-      this.revealNote = false;
-    }
-    const parts = to.slice(from.length + 1).split("/");
-    let at = "";
-    for (const part of parts.slice(0, -1)) {
-      at = at ? at + "/" + part : part;
-      this.expand(at, cx);
-    }
-    this.selected = parts.join("/");
-    this.revealPending = true;
-  }
-
-  expand(path, cx) {
-    if (this.folders.has(path)) return;
-    this.folders.add(path);
-    if (this.entries.has(path) || this.pending.has(path)) return;
-    const context = this.context;
-    this.pending.add(path);
-    cx.spawn(async cx => {
-      try { await this.loadFolder(path, context); }
-      catch (e) { if (this.current(context)) this.error = String(e); }
-      finally { if (this.context === context) this.pending.delete(path); cx.notify(); }
-    });
-  }
-
-  followReveal(cx) {
-    const reveal = shared("tmr-files.reveal");
-    if (reveal && reveal.n !== this.revealSeen) {
-      this.revealSeen = reveal.n;
-      this.revealTo(reveal.path, cx);
-      // A render may not ask for the next one; the timer does.
-      cx.timer.after(0, cx => cx.notify());
-    }
-  }
-
-  show(path, cx) {
-'@
-
-$encoding = [Text.UTF8Encoding]::new($false)
-$clone = Join-Path $herdrHome "mods/$filesMod"
-$cloneEntry = Join-Path $clone 'main.js'
-$marker = '// Generated by herdr-tmr Install-Files.ps1'
-if (!(Test-Path -LiteralPath $clone)) {
-    Invoke-Herdr do mod.clone --name files --as $filesMod
-    $deadline = (Get-Date).AddSeconds(5)
-    while (!(Test-Path -LiteralPath $cloneEntry) -and (Get-Date) -lt $deadline) {
-        Start-Sleep -Milliseconds 100
-    }
-}
-$clonedSource = [IO.File]::ReadAllText($cloneEntry).Replace("`r`n", "`n")
-$unmodified = $baseSource.Replace('mods/files/', "mods/$filesMod/")
-if (!$clonedSource.StartsWith($marker, [StringComparison]::Ordinal) -and $clonedSource -cne $unmodified) {
-    throw "Another mod already uses '$filesMod'."
-}
-$generated = "$marker`n$source"
-if ($clonedSource -cne $generated) {
-    [IO.File]::WriteAllText($cloneEntry, $generated, $encoding)
-}
-Invoke-Herdr check $clone
+Invoke-Herdr check $nvimMod
 
 # The floating block that keeps a copy of tmr-nvim listening for its key commands.
 $controlAdded = $false
@@ -213,12 +93,29 @@ if (!@($tree.floating | Where-Object { $_.id -eq 'tmr-nvim' })) {
     $controlAdded = $true
 }
 $floats = @($tree.floating | Where-Object { $_.content.mod -eq 'herdr-nvim' })
-if ($entry.content.mod -eq $filesMod -and !$floats -and !$controlAdded) {
-    Write-Output "Files already opens Neovim in '$Layout'."
+if ($floats) { $tree.floating = @($tree.floating | Where-Object { $_.content.mod -ne 'herdr-nvim' }) }
+
+# The pane header: the layout's own header mod, with tmr-nvim's button added. A mod cannot import
+# another mod's files, so the header mod keeps a copy of the one it extends (pane-base.js).
+$headerMod = Join-Path $herdrHome 'mods/tmr-nvim-header'
+$headerChanged = $false
+$header = if ($KeepPaneHeader) { $null } else { Find-PaneHeader $tree }
+if ($header -and $header.mod -ne 'tmr-nvim-header') {
+    if (!(Test-Path -LiteralPath (Join-Path $herdrHome "mods/$($header.mod)/main.js"))) {
+        throw "The layout's pane header mod '$($header.mod)' was not found; run again with -KeepPaneHeader."
+    }
+    New-Item -ItemType Directory -Path $headerMod -Force | Out-Null
+    [IO.File]::Copy((Join-Path $herdrHome "mods/$($header.mod)/main.js"), (Join-Path $headerMod 'pane-base.js'), $true)
+    $header.mod = 'tmr-nvim-header'
+    $headerChanged = $true
+    Invoke-Herdr check $headerMod
+}
+
+if ($entry.content.mod -eq 'tmr-nvim' -and !$floats -and !$controlAdded -and !$headerChanged) {
+    Write-Output "Files already shows tmr-nvim's tree in '$Layout'."
     return
 }
-$entry.content = [pscustomobject]@{ mod = $filesMod; props = [pscustomobject]@{ bare = $true } }
-if ($floats) { $tree.floating = @($tree.floating | Where-Object { $_.content.mod -ne 'herdr-nvim' }) }
+$entry.content = [pscustomobject]@{ mod = 'tmr-nvim' }
 if ([IO.File]::ReadAllText($layoutPath) -ne $layoutText) {
     throw "Layout '$Layout' changed while installing. Run the script again."
 }
@@ -227,7 +124,9 @@ $backupDir = Join-Path $herdrHome 'layout-backups'
 New-Item -ItemType Directory -Path $backupDir -Force | Out-Null
 $backup = Join-Path $backupDir "$Layout.before-files-$stamp.json"
 [IO.File]::Copy($layoutPath, $backup)
+$encoding = [Text.UTF8Encoding]::new($false)
 [IO.File]::WriteAllText($layoutPath, ($tree | ConvertTo-Json -Depth 100) + "`n", $encoding)
-Write-Output "Files in '$Layout' now opens Neovim through tmr-nvim. Layout backup saved at $backup"
+Write-Output "Files in '$Layout' now shows tmr-nvim's file tree. Layout backup saved at $backup"
+if ($headerChanged) { Write-Output "The pane header is now tmr-nvim-header (Preview / Source on the tab's nvim pane)." }
 if ($floats) { Write-Output "Removed $($floats.Count) herdr-nvim floating block(s) from the layout." }
 if ($controlAdded) { Write-Output 'Added the tmr-nvim control block that listens for its key commands.' }

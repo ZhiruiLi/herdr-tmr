@@ -1,4 +1,6 @@
 {
   "place": "none",
-  "title": "TMR nvim"
+  "title": "TMR nvim",
+  "focusable": true,
+  "overlay": { "kind": "popup", "at": "top", "width": 1, "height": 1, "frame": "none" }
 }
