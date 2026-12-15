@@ -48,6 +48,18 @@ Copy-Item -Path '.\mods\tmr\*' -Destination $destination -Recurse -Force
 
 Open a Herdr space in the workspace. Press **Ctrl+Shift+P**, search for **TMR**, and select it. Use the same copy command to update the mod after pulling.
 
+### Add TMR to the top-right toolbar
+
+Click **TMR** beside **Files** and **Changes** to open or close the right panel without switching tabs. The panel follows the active space and opens on **All changes**. Click a file to see its diff below the list, or use **Repositories** to select an individual checkout and access **Branches…** and **Update**.
+
+With the mod installed and Herdr running, run the following from the clone in PowerShell. If you are using the built-in **Herdr** layout, duplicate it first using **Duplicate layout** in the command palette.
+
+```powershell
+.\Install-Panel.ps1
+```
+
+The script adds TMR to the active custom Herdr layout using a copy of the built-in toolbar mod and prints the backup path for the original layout. Use `-Layout <name>` to choose another compatible custom layout. The toolbar integration is verified on Herdr Desktop 0.1.21. Restore the layout from the printed backup to remove its TMR button.
+
 If upgrading from **TMR Changes**, reopen its tabs through **TMR**, update any custom layout references to use `tmr`, and move the old `mods/tmr-changes` folder out of the mods directory.
 
 You can validate the installation with `herdr-app check $destination`. If `herdr-app` is not on your path, run `herdr-app.exe` from its installation folder.

@@ -1,6 +1,6 @@
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, Scrollbar, v_virtual_list } from "gpui-base";
-import { checking, exec, focused, panes, props, readTextFile, settings, spaces, theme, window } from "herdr";
+import { checking, exec, focused, layout, panes, props, readTextFile, settings, spaces, theme, window } from "herdr";
 import { fileDiff, findManifest, gitBranches, readProjects, reposInDirectory, repoStatus, switchGitBranch, updateRepository } from "./scan.js";
 
 const REFRESH_INTERVAL = 30000;
@@ -14,6 +14,14 @@ const activeWrites = new Set();
 
 function errorMessage(error) {
   return error?.message || String(error);
+}
+
+function layoutNode(node, id) {
+  if (node?.id === id) return node;
+  for (const child of node?.children ?? []) {
+    const match = layoutNode(child, id);
+    if (match) return match;
+  }
 }
 
 function action(id, label, t, onClick, enabled = true, selected = false) {
@@ -42,26 +50,59 @@ function previewLines(text) {
 
 export default class Tmr extends View {
   init(_props, cx) {
+    this.panel = props()?.panel === true;
     this.results = [];
     this.manifestRepos = [];
-    this.allChanges = false;
+    this.allChanges = this.panel;
     this.nextRefresh = 0;
     if (checking()) return;
-    const paneId = props()?.pane;
-    const pane = paneId && panes().find(pane => pane.pane === paneId);
-    const space = spaces().find(space => pane ? space.tabs.some(tab => tab.id === pane.tab) : space.active);
-    this.spaceId = space?.id;
-    this.tabId = pane?.tab ?? space?.tabs.find(tab => tab.active)?.id;
-    this.scopeStorageKey = this.spaceId ? "repository-scope/" + this.spaceId : null;
-    this.currentDirectoryOnly = Boolean(this.scopeStorageKey && localStorage.getItem(this.scopeStorageKey) === "directory");
-    this.refresh(cx);
+    if (!this.panel) {
+      const paneId = props()?.pane;
+      const pane = paneId && panes().find(pane => pane.pane === paneId);
+      const space = spaces().find(space => pane ? space.tabs.some(tab => tab.id === pane.tab) : space.active);
+      this.setSpace(space?.id);
+      this.tabId = pane?.tab ?? space?.tabs.find(tab => tab.active)?.id;
+      this.refresh(cx);
+    }
     cx.timer.every(2000, cx => {
       if (window()?.active === false || window()?.visible === false || !this.visible()) return;
+      if (this.panel && !this.syncPanelSpace(cx)) return;
       if (Date.now() >= this.nextRefresh) this.refresh(cx);
     });
   }
 
+  setSpace(id) {
+    this.spaceId = id;
+    this.scopeStorageKey = id ? "repository-scope/" + id : null;
+    this.currentDirectoryOnly = Boolean(this.scopeStorageKey && localStorage.getItem(this.scopeStorageKey) === "directory");
+  }
+
+  syncPanelSpace(cx) {
+    const id = focused()?.space ?? null;
+    if (this.panelReady && id === this.spaceId) return true;
+    if (this.switching || this.updateReport?.running) return false;
+    this.panelReady = true;
+    this.setSpace(id);
+    this.scanJob = null;
+    this.loading = false;
+    this.results = [];
+    this.manifestRepos = [];
+    this.manifestPath = "";
+    this.note = "";
+    this.allChanges = true;
+    this.showRepositories = false;
+    this.showUpdateReport = false;
+    this.updateReport = null;
+    this.selectRepo(null);
+    this.refresh(cx);
+    return true;
+  }
+
   visible() {
+    if (this.panel) {
+      const panel = layoutNode(layout(), "panel");
+      return Boolean(panel && !panel.hidden && layoutNode(panel, "panel-body")?.active === "tmr");
+    }
     const here = focused();
     return here?.space === this.spaceId && here?.tab === this.tabId;
   }
@@ -79,6 +120,10 @@ export default class Tmr extends View {
   }
 
   refresh(cx) {
+    if (this.panel && (focused()?.space ?? null) !== this.spaceId) {
+      cx.notify();
+      return;
+    }
     if (this.loading || this.busy) return;
     const space = spaces().find(space => space.id === this.spaceId);
     const here = focused();
@@ -95,12 +140,15 @@ export default class Tmr extends View {
       return;
     }
 
+    const job = {};
+    this.scanJob = job;
     this.loading = true;
     this.note = "";
     cx.notify();
     cx.spawn(async cx => {
       try {
         const manifest = await findManifest(start, readTextFile);
+        if (this.scanJob !== job) return;
         if (!manifest) {
           this.results = [];
           this.manifestRepos = [];
@@ -129,6 +177,7 @@ export default class Tmr extends View {
         cx.notify();
         await Promise.all(Array.from({ length: Math.min(STATUS_WORKERS, repos.length) }, async () => {
           while (cursor < repos.length) {
+            if (this.scanJob !== job) return;
             const repo = repos[cursor++];
             try {
               Object.assign(repo, await repoStatus(exec, repo), { error: "" });
@@ -136,9 +185,10 @@ export default class Tmr extends View {
               Object.assign(repo, { error: errorMessage(error), revision: "", tracking: "", files: [] });
             }
             repo.pending = false;
-            cx.notify();
+            if (this.scanJob === job) cx.notify();
           }
         }));
+        if (this.scanJob !== job) return;
         if (!this.repoRoot) this.selectRepo((repos.find(repo => repo.files?.length) ?? repos[0])?.root);
         const selected = repos.find(repo => repo.root === this.repoRoot);
         if (this.selectedFile) {
@@ -147,15 +197,19 @@ export default class Tmr extends View {
           else this.selectRepo(this.repoRoot);
         }
       } catch (error) {
+        if (this.scanJob !== job) return;
         this.results = [];
         this.manifestRepos = [];
         this.manifestPath = "";
         this.selectRepo(null);
         this.note = errorMessage(error);
       } finally {
-        this.loading = false;
-        this.nextRefresh = Date.now() + REFRESH_INTERVAL;
-        cx.notify();
+        if (this.scanJob === job) {
+          this.scanJob = null;
+          this.loading = false;
+          this.nextRefresh = Date.now() + REFRESH_INTERVAL;
+          cx.notify();
+        }
       }
     });
   }
@@ -196,6 +250,7 @@ export default class Tmr extends View {
 
   switchBranch(repo, picker, cx) {
     const branch = picker.target;
+    if (this.panel && focused()?.space !== this.spaceId) return;
     if (this.branchPicker !== picker || !branch || branch.current || this.busy || this.loading || repo.error) return;
     const key = this.manifestPath.toLowerCase();
     activeWrites.add(key);
@@ -216,6 +271,7 @@ export default class Tmr extends View {
   }
 
   updateRepos(repoRoot, cx) {
+    if (this.panel && focused()?.space !== this.spaceId) return;
     if (this.loading || this.busy || !this.manifestPath || !this.results.length) return;
     const manifestPath = this.manifestPath;
     const manifestDirectory = this.manifestDirectory;
@@ -352,6 +408,7 @@ export default class Tmr extends View {
         .on_click((_event, cx) => {
           if (this.switching) return;
           this.allChanges = true;
+          this.showRepositories = false;
           this.branchPicker = null;
           cx.notify();
         })
@@ -367,6 +424,7 @@ export default class Tmr extends View {
           .on_click((_event, cx) => {
             if (this.switching) return;
             this.allChanges = false;
+            this.showRepositories = false;
             this.selectRepo(repo.root);
             cx.notify();
           })
@@ -469,8 +527,78 @@ export default class Tmr extends View {
         .child(Scrollbar.vertical("tmr-diff").viewport_from_layout().absolute().inset_0()));
   }
 
-  render() {
+  renderScope(t, enabled) {
+    return h_flex().gap(3).flex_none()
+      .child(action("tmr-scope-all", "All repositories", t, (_event, cx) => this.setDirectoryScope(false, cx),
+        enabled, !this.currentDirectoryOnly))
+      .child(action("tmr-scope-directory", "Current directory", t, (_event, cx) => this.setDirectoryScope(true, cx),
+        enabled, this.currentDirectoryOnly));
+  }
+
+  renderRefresh(t) {
+    return action("tmr-refresh", this.loading ? "Refreshing…" : "Refresh", t,
+      (_event, cx) => this.refresh(cx), !this.loading && !this.busy);
+  }
+
+  renderUpdateAll(t) {
+    return action("tmr-update-all", this.updateReport?.running ? "Updating…" : this.currentDirectoryOnly ? "Update in scope" : "Update all", t,
+      (_event, cx) => this.updateRepos(null, cx), !this.loading && !this.busy && this.results.length > 0);
+  }
+
+  renderPanel(cx, t) {
+    const root = v_flex().id("tmr-panel").size_full().min_h(0).min_w(0).overflow_hidden()
+      .bg(t.background).text_color(t.foreground).text_size(13);
+    if (!checking() && (!this.panelReady || (focused()?.space ?? null) !== this.spaceId)) {
+      const writing = this.switching || this.updateReport?.running;
+      if (!writing && !this.panelSync) {
+        this.panelSync = cx.timer.after(0, cx => {
+          this.panelSync = null;
+          if (this.visible()) this.syncPanelSpace(cx);
+        });
+      }
+      return root.child(message(writing ? "Finishing work in the previous space…" : "Reading tmr.yml…", t));
+    }
+
+    const repo = this.results.find(repo => repo.root === this.repoRoot);
+    const fileCount = this.results.reduce((total, repo) => total + (repo.files?.length ?? 0), 0);
+    const scopeEnabled = Boolean(this.manifestPath && !this.loading && !this.busy);
+    const showDiff = Boolean(repo && this.selectedFile);
+    root.child(v_flex().flex_none().min_w(0).px(10).py(7).gap(6).border_b(1).border_color(t.border)
+      .child(h_flex().gap(5).items_center()
+        .child(div().flex_1().font_semibold().child("TMR"))
+        .child(this.renderRefresh(t))
+        .child(this.renderUpdateAll(t)))
+      .when(Boolean(this.manifestPath), el => el
+        .child(div().truncate().text_size(11).text_color(t.muted).tooltip(this.manifestPath).child(this.manifestPath))
+        .child(this.renderScope(t, scopeEnabled))
+        .child(h_flex().items_center().gap(6)
+          .child(action("tmr-panel-repositories", this.showRepositories ? "Back to changes" : "Repositories", t, (_event, cx) => {
+            this.showRepositories = !this.showRepositories;
+            this.branchPicker = null;
+            this.showUpdateReport = false;
+            cx.notify();
+          }, !this.switching && !this.updateReport?.running))
+          .child(div().flex_1().text_right().text_size(11).text_color(t.muted)
+            .child(fileCount + (fileCount === 1 ? " changed file" : " changed files"))))));
+
+    const body = v_flex().flex_1().min_h(0).min_w(0);
+    if (this.showUpdateReport) body.child(this.renderUpdateReport(t));
+    else if (this.branchPicker && repo) body.child(this.renderBranchPicker(repo, t));
+    else if (this.showRepositories || !this.manifestPath) {
+      body.child(scroll("tmr-panel-repositories", this.renderRepositoryList(t, fileCount)));
+    } else {
+      body.child(div().min_h(0).min_w(0)
+        .when(showDiff, el => el.h("46%").flex_none().border_b(1).border_color(t.border))
+        .when(!showDiff, el => el.flex_1())
+        .child(this.allChanges || !repo ? this.renderAllChanges(t) : this.renderFiles(repo, t)));
+      if (showDiff) body.child(div().flex_1().min_h(0).min_w(0).child(this.renderPreview(repo, t)));
+    }
+    return root.child(body);
+  }
+
+  render(cx) {
     const t = theme();
+    if (this.panel) return this.renderPanel(cx, t);
     const repo = this.results.find(repo => repo.root === this.repoRoot);
     const changed = this.results.filter(repo => repo.files?.length).length;
     const fileCount = this.results.reduce((total, repo) => total + (repo.files?.length ?? 0), 0);
@@ -481,17 +609,11 @@ export default class Tmr extends View {
       .child(h_flex().flex_none().h(43).px(10).gap(12).items_center().border_b(1).border_color(t.border)
         .child(div().flex_none().font_semibold().child("TMR"))
         .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.muted).child(this.manifestPath ?? ""))
-        .when(Boolean(this.manifestPath), el => el.child(h_flex().gap(3).flex_none()
-          .child(action("tmr-scope-all", "All repositories", t, (_event, cx) => this.setDirectoryScope(false, cx),
-            scopeEnabled, !this.currentDirectoryOnly))
-          .child(action("tmr-scope-directory", "Current directory", t, (_event, cx) => this.setDirectoryScope(true, cx),
-            scopeEnabled, this.currentDirectoryOnly))))
+        .when(Boolean(this.manifestPath), el => el.child(this.renderScope(t, scopeEnabled)))
         .when(Boolean(this.manifestPath), el => el.child(div().flex_none().text_size(11).text_color(t.muted)
           .child(changed + " changed / " + this.results.length + " repos")))
-        .child(action("tmr-refresh", this.loading ? "Refreshing…" : "Refresh", t,
-          (_event, cx) => this.refresh(cx), !this.loading && !this.busy))
-        .child(action("tmr-update-all", this.updateReport?.running ? "Updating…" : this.currentDirectoryOnly ? "Update in scope" : "Update all", t,
-          (_event, cx) => this.updateRepos(null, cx), !this.loading && !this.busy && this.results.length > 0)))
+        .child(this.renderRefresh(t))
+        .child(this.renderUpdateAll(t)))
       .child(h_flex().flex_1().min_h(0).min_w(0)
         .child(div().w(226).flex_none().h_full().min_h(0).border_r(1).border_color(t.border)
           .child(scroll("tmr-repositories", this.renderRepositoryList(t, fileCount))))
