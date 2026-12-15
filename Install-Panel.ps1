@@ -73,7 +73,8 @@ $source = Replace-Once $source '(enabled.includes("changes") ? 86 : 0);' '(enabl
 $source = Replace-Once $source 'panel === "files" || panel === "changes"' 'panel === "files" || panel === "changes" || panel === "tmr"'
 $source = Replace-Once $source '  showPanel(value, cx) {' @'
   resizeTmrPanel(value, panel) {
-    if (!panel) return;
+    // TMR narrows the panel itself while the tab's Neovim pane (tmr-nvim) is shown.
+    if (!panel || shared("tmr.panel.compact") === true) return;
     const width = panel.size?.px;
     const key = "tmr/previous-panel-width/" + shared("layout");
     const previous = Number(localStorage.getItem(key));

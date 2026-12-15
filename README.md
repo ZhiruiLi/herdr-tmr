@@ -46,17 +46,27 @@ Select a commit to load its details, and select a file to read its diff in **Uni
 
 History reads the checkout as it is and never fetches. Opening branches, starting an update or rebase, or selecting a working-tree file closes the history.
 
-## Open a file in Neovim
+## Open a file
 
-When the herdr-nvim mod is installed, the header of a changed file's diff shows **Open in nvim**. It runs herdr-nvim's launcher, `herdr-nvim open --tab <tab> <file>`, which opens the file in that tab's Neovim and starts it when the tab has none. The button is hidden for files that are not on disk, such as deletions.
+The header of a changed file's diff shows **Open in nvim** or **Open file**, depending on whether the optional `tmr-nvim` mod is installed. The button is hidden for files that are not on disk, such as deletions.
 
-TMR only checks whether herdr-nvim's folder exists. Without the mod the button is not shown and nothing else changes.
+- With `tmr-nvim`, the file opens in the tab's Neovim pane. The extension keeps one Neovim per tab, started beside the tab's panes, and opens the file over Neovim's own RPC, so it works whatever mode Neovim is in. The pane gets the keyboard, its left border moves 320 px so the editor starts wider than a half split, and the TMR panel narrows to 600 px while the pane is shown. The panel takes its width back when Neovim closes. `tmr-nvim` needs Neovim only; it does not use herdr-nvim.
+- Without `tmr-nvim`, TMR opens its own viewer: a dialog with the file's text, line numbers and syntax colors, read-only. Binary files and files that are gone are reported instead.
+
+`tmr-nvim` reads `~/.config/tmr-nvim/config.json`, which is optional:
+
+```json
+{ "nvim": "C:/Users/me/scoop/apps/neovim/current/bin/nvim.exe", "widen": 320 }
+```
+
+`nvim` defaults to `nvim` on the PATH visible to Herdr. `widen` is how far a new pane's left border moves; `0` leaves the split as it is. See [EXTENSIONS.md](EXTENSIONS.md) for the contract TMR and its extensions follow.
 
 ## Requirements
 
 - Herdr Desktop with the Desktop mod API. Verified on version 0.1.21 for Windows.
 - A local Windows Herdr space inside a TMR workspace.
 - `git` on the path visible to Herdr for Git checkouts. Branch switching uses `git switch`. Install `svn` as well for SVN checkouts.
+- Neovim on the path visible to Herdr for the optional `tmr-nvim` mod.
 
 ## Install
 
@@ -68,12 +78,14 @@ $herdrHome = if ($env:HERDR_APP_HOME) {
 } else {
     Join-Path $env:USERPROFILE '.config\herdr-app'
 }
-$destination = Join-Path $herdrHome 'mods\tmr'
-New-Item -ItemType Directory -Path $destination -Force | Out-Null
-Copy-Item -Path '.\mods\tmr\*' -Destination $destination -Recurse -Force
+foreach ($mod in 'tmr', 'tmr-nvim') {
+    $destination = Join-Path $herdrHome "mods\$mod"
+    New-Item -ItemType Directory -Path $destination -Force | Out-Null
+    Copy-Item -Path ".\mods\$mod\*" -Destination $destination -Recurse -Force
+}
 ```
 
-Open a Herdr space in the workspace. Press **Ctrl+Shift+P**, search for **TMR**, and select it. Use the same copy command to update the mod after pulling.
+`tmr-nvim` is optional; without it **Open file** shows TMR's own viewer. Open a Herdr space in the workspace. Press **Ctrl+Shift+P**, search for **TMR**, and select it. Use the same copy command to update the mods after pulling.
 
 ### Add TMR to the top-right toolbar
 

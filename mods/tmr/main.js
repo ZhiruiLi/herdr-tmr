@@ -1,8 +1,9 @@
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, Scrollbar, v_virtual_list } from "gpui-base";
-import { appHome, checking, closeOverlay, exec, focused, layout, notify, openOverlay, panes, props, readTextFile, setShared, settings, shared, spaces, theme, window } from "herdr";
+import { appHome, checking, closeOverlay, exec, focused, layout, notify, openOverlay, panes, props, readTextFile, run, setShared, settings, shared, spaces, terminals, theme, window } from "herdr";
 import { previewRows, splitRows } from "./diff.js";
 import { commitFileDiff, fileDiff, findManifest, gitBranches, gitCommit, gitHistory, readProjects, rebaseRepository, repoLineStats, reposInDirectory, repoStatus, switchGitBranch, updateRepository } from "./scan.js";
+import { Viewer } from "./viewer.js";
 
 const REFRESH_INTERVAL = 30000;
 const STATUS_WORKERS = 6;
@@ -11,6 +12,8 @@ const FILE_LIMIT = 1000;
 const FILE_ROW_HEIGHT = 26;
 const BRANCH_LIMIT = 200;
 const PANEL_SPLIT_MIN = 540;
+// The TMR panel's width while the tab's Neovim pane (the tmr-nvim extension) is shown.
+const COMPACT_PANEL = 600;
 const DIFF_ROW_HEIGHT = 21;
 const DIFF_FONT_SIZE = 12;
 const DIFF_GUTTER_WIDTH = 39;
@@ -37,6 +40,13 @@ function layoutNode(node, id) {
     const match = layoutNode(child, id);
     if (match) return match;
   }
+}
+
+// Whether the tmr-nvim extension's Neovim pane is shown in `tab`.
+function editorPane(tab) {
+  const shown = new Set(panes().map(pane => pane.terminal));
+  return terminals().some(terminal =>
+    terminal.state === "live" && terminal.labels?.["tmr-nvim.tab"] === tab && shown.has(terminal.address));
 }
 
 function action(id, label, t, onClick, enabled = true, selected = false) {
@@ -152,6 +162,10 @@ function diffLine(row, side, t) {
 
 export default class Tmr extends View {
   init(_props, cx) {
+    if (props()?.viewer) {
+      this.viewer = new Viewer(cx);
+      return;
+    }
     this.panel = props()?.panel === true;
     this.diffView = props()?.diffView;
     this.results = [];
@@ -160,6 +174,7 @@ export default class Tmr extends View {
     this.nextRefresh = 0;
     this.history = null;
     this.nvimAvailable = false;
+    this.compacted = false;
     if (checking()) return;
     if (this.diffView) {
       const repo = this.diffView.repo;
@@ -179,6 +194,7 @@ export default class Tmr extends View {
     cx.timer.every(2000, cx => {
       if (window()?.active === false || window()?.visible === false || !this.visible()) return;
       if (this.panel && !this.syncPanelSpace(cx)) return;
+      this.syncEditorRoom();
       if (Date.now() >= this.nextRefresh) this.refresh(cx);
     });
   }
@@ -217,6 +233,32 @@ export default class Tmr extends View {
     }
     const here = focused();
     return here?.space === this.spaceId && here?.tab === this.tabId;
+  }
+
+  // While the tab's Neovim pane is shown, the TMR panel gives up width so the editor has room;
+  // it takes the width back when the pane goes. The tmr-sheet-tabs mod leaves the panel alone
+  // while shared("tmr.panel.compact") is set.
+  syncEditorRoom() {
+    if (!this.panel) return;
+    const node = layoutNode(layout(), "panel");
+    const width = node?.size?.px;
+    if (!width) return;
+    const tab = focused()?.tab;
+    const editing = Boolean(tab && editorPane(tab));
+    if (editing === this.compacted) return;
+    this.compacted = editing;
+    setShared("tmr.panel.compact", editing);
+    const key = "tmr/editor-panel-width";
+    if (editing) {
+      if (width > COMPACT_PANEL) {
+        localStorage.setItem(key, String(width));
+        run("layout.resize", { id: "panel", px: COMPACT_PANEL });
+      }
+    } else {
+      const previous = Number(localStorage.getItem(key));
+      localStorage.removeItem(key);
+      if (previous > COMPACT_PANEL && width === COMPACT_PANEL) run("layout.resize", { id: "panel", px: previous });
+    }
   }
 
   get busy() {
@@ -813,36 +855,33 @@ export default class Tmr extends View {
     this.selectFile(repo, file, cx);
   }
 
-  // herdr-nvim is optional. Its launcher opens a file in the tab's nvim; the mod's folder says
-  // whether it is installed, and nothing else here depends on it.
+  // The tmr-nvim extension is optional. Its folder says whether it is installed; without it TMR
+  // opens files in its own viewer.
   async detectNvim(cx) {
     if (checking()) return;
-    const installed = await readTextFile(appHome() + "/mods/herdr-nvim/mod.json").then(text => text !== null, () => false);
+    const installed = await readTextFile(appHome() + "/mods/tmr-nvim/mod.json").then(text => text !== null, () => false);
     if (installed === this.nvimAvailable) return;
     this.nvimAvailable = installed;
     cx.notify();
   }
 
-  openInNvim(repo, file, cx) {
+  // With the tmr-nvim extension: hand the file to it and it opens the tab's Neovim pane.
+  // Without it: TMR's own viewer shows the file.
+  openFileInEditor(repo, file) {
+    const target = repo.root.replace(/\/+$/, "") + "/" + file.path.replaceAll("\\", "/");
+    if (!this.nvimAvailable) {
+      const title = this.allChanges || this.diffView ? repo.label + " / " + file.path : file.path;
+      openOverlay({ mod: "tmr", kind: "dialog", width: 0.8, height: 0.84, props: { viewer: { path: target, title } } });
+      return;
+    }
     const here = focused();
     const tab = this.panel ? here?.tab : this.tabId;
-    const space = this.panel ? here?.space : this.spaceId;
     if (!tab) {
       notify({ title: "TMR", body: "Open a tab first.", level: "warning" });
       return;
     }
-    const target = repo.root.replace(/\/+$/, "") + "/" + file.path.replaceAll("\\", "/");
-    const bin = window()?.platform === "windows" ? appHome() + "\\mods\\herdr-nvim\\bin\\herdr-nvim.exe" : appHome() + "/mods/herdr-nvim/bin/herdr-nvim";
-    cx.spawn(async () => {
-      try {
-        const result = await exec(bin, ["open", "--tab", tab, ...(space ? ["--space", space] : []), target]);
-        if (result.code !== 0) {
-          notify({ title: "TMR", body: (result.stderr || result.stdout).trim() || "herdr-nvim could not open the file.", level: "error" });
-        }
-      } catch (error) {
-        notify({ title: "TMR", body: "herdr-nvim is not available: " + errorMessage(error), level: "error" });
-      }
-    });
+    openOverlay({ mod: "tmr-nvim", kind: "popup", at: "pointer", frame: "none", width: 1, height: 1,
+      props: { request: { action: "open", tab, path: target } } });
   }
 
   openDiffDialog(repo, file) {
@@ -927,7 +966,7 @@ export default class Tmr extends View {
     const id = "tmr-diff/" + mode;
     const file = repo.files?.find(file => file.path === this.selectedFile);
     const selected = this.panel && file;
-    const openable = file && this.nvimAvailable && !/[D!~]/.test(file.code);
+    const openable = file && !/[D!~]/.test(file.code);
     return v_flex().id("tmr-diff-preview").size_full().min_h(0).min_w(0)
       .on_size_change(({ width }, cx) => {
         const logicalWidth = width / settings().zoom;
@@ -941,7 +980,8 @@ export default class Tmr extends View {
           .children([["unified", "Unified"], ["split", "Split"]].map(([value, label]) =>
             action("diff-" + value, label, t, () => setShared(modeKey, value), true, mode === value)))
           .child(div().flex_1())
-          .when(Boolean(openable), el => el.child(action("open-in-nvim", "Open in nvim", t, (_event, cx) => this.openInNvim(repo, file, cx))))
+          .when(Boolean(openable), el => el.child(action(this.nvimAvailable ? "open-in-nvim" : "open-file",
+            this.nvimAvailable ? "Open in nvim" : "Open file", t, () => this.openFileInEditor(repo, file))))
           .when(Boolean(selected), el => el.child(action("expand-diff", "Expand", t, () => this.openDiffDialog(repo, selected))))
           .when(Boolean(this.diffView), el => el.child(action("close-diff", "Close", t, () => closeOverlay(props().overlay))))
           .when(this.panel, el => el.child(action("close-diff", "Close", t, (_event, cx) => {
@@ -1036,6 +1076,7 @@ export default class Tmr extends View {
 
   render(cx) {
     const t = theme();
+    if (this.viewer) return this.viewer.render(cx);
     if (this.panel) return this.renderPanel(cx, t);
     if (this.diffView) return v_flex().size_full().min_h(0).min_w(0).bg(t.background).text_color(t.foreground).text_size(13)
       .child(this.renderPreview(this.diffView.repo, t));
@@ -1067,4 +1108,9 @@ export default class Tmr extends View {
               : this.history ? this.renderHistory(t)
               : repo || showAllChanges ? this.renderPreview(repo, t) : div())));
   }
+
+  async close() {
+    this.viewer?.close?.();
+  }
 }
+
