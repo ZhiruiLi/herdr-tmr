@@ -61,6 +61,22 @@ The header of a changed file's diff shows **Open in nvim** or **Open file**, dep
 
 `nvim` defaults to `nvim` on the PATH visible to Herdr. `widen` is how far a new pane's left border moves; `0` leaves the split as it is. See [EXTENSIONS.md](EXTENSIONS.md) for the contract TMR and its extensions follow.
 
+### Shortcuts
+
+Both installer scripts add a floating block that keeps a copy of `tmr-nvim` listening for its key commands. Bind them in `keys.json`:
+
+```json
+"alt-e": "tmr-nvim.toggle",
+"alt-o": "tmr-nvim.pick",
+"alt-shift-e": "tmr-nvim.reveal"
+```
+
+- **toggle** shows the tab's Neovim pane and the Files panel, or parks both when the pane is shown. A parked Neovim keeps running, so its buffers come back with the next toggle.
+- **pick** opens a dialog listing the file paths in the tab's terminal output and its Git changes. Filter the list, then press Enter or click a file to open it in Neovim.
+- **reveal** shows the Files panel with the file Neovim has open selected and scrolled into view.
+
+`mods/tmr-nvim/nvim/tmr-nvim.lua` maps `<leader>e` and `<leader>E` to **toggle** and **reveal** from inside Neovim. Add `vim.opt.runtimepath:append(vim.fn.expand("~/.config/herdr-app/mods/tmr-nvim/nvim"))` to your Neovim configuration to load it.
+
 ## Open a file from the Files panel
 
 `Install-Files.ps1` puts a copy of Herdr's Files mod in the layout's Files slot that opens files in Neovim through `tmr-nvim`. With `tmr-nvim` installed, a left click on a file opens it in the tab's Neovim pane, a right click shows Herdr's read-only preview, and the preview's header has **Open in nvim**. Without `tmr-nvim` a left click previews the file, as Herdr ships it.

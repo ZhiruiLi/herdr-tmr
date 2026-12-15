@@ -132,7 +132,18 @@ if ($clonedSource -cne $generated) {
 }
 Invoke-Herdr check $clone
 
-if ($tabs.content.mod -eq $tabsMod -and $entry) {
+# The floating block that keeps a copy of tmr-nvim listening for its key commands.
+$controlAdded = $false
+if (!@($tree.floating | Where-Object { $_.id -eq 'tmr-nvim' })) {
+    $tree.floating = @($tree.floating) + [pscustomobject]@{
+        id = 'tmr-nvim'
+        content = [pscustomobject]@{ mod = 'tmr-nvim'; props = [pscustomobject]@{ role = 'control' } }
+        edge = 'bottom'
+        align = 'end'
+    }
+    $controlAdded = $true
+}
+if ($tabs.content.mod -eq $tabsMod -and $entry -and !$controlAdded) {
     Write-Output "TMR panel is already installed in '$Layout'."
     return
 }
@@ -154,3 +165,4 @@ $backup = Join-Path $backupDir "$Layout.before-tmr-$stamp.json"
 [IO.File]::Copy($layoutPath, $backup)
 [IO.File]::WriteAllText($layoutPath, ($tree | ConvertTo-Json -Depth 100) + "`n", $encoding)
 Write-Output "TMR panel added to '$Layout'. Layout backup saved at $backup"
+if ($controlAdded) { Write-Output 'Added the tmr-nvim control block that listens for its key commands.' }

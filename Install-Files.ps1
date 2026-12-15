@@ -98,6 +98,86 @@ $source = Replace-Once $source '.child((bare ? div().font_medium() : div().font_
         .when(Boolean(this.file) && this.nvim, el => el.child(div().id("files-nvim").px(8).py(2).rounded(5).text_size(12).bg(t.raised).text_color(t.foreground)
           .hover(s => s.bg(t.hover)).cursor_pointer().on_click(() => this.openInNvim(this.file)).child("Open in nvim")))
 '@
+$source = Replace-Once $source 'import { v_flex, h_flex, Editor, EditorState } from "gpui-base";' 'import { v_flex, h_flex, Editor, EditorState, ScrollHandle } from "gpui-base";'
+$source = Replace-Once $source 'import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props, appHome, openOverlay } from "herdr";' 'import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props, appHome, openOverlay, shared } from "herdr";'
+$source = Replace-Once $source '    this.saved = new Map();' @'
+    this.saved = new Map();
+    this.scroll = ScrollHandle.new(); this.selected = null; this.revealSeen = 0; this.revealPending = false; this.rowIndex = new Map();
+'@
+$source = Replace-Once $source '  rows(prefix, depth, out, t) {' @'
+  rows(prefix, depth, out, t) {
+    if (depth === 0) this.rowIndex = new Map();
+'@
+$source = Replace-Once $source 'const path = prefix ? `${prefix}/${entry.name}` : entry.name, open = this.folders.has(path), mark = this.marks[under(this.root, path)];' 'const path = prefix ? `${prefix}/${entry.name}` : entry.name, open = this.folders.has(path), mark = this.marks[under(this.root, path)]; this.rowIndex.set(path, out.length);'
+$source = Replace-Once $source "      if (entry.dir && open) this.rows(path, depth + 1, out, t);`n    }`n    return out;" @'
+      if (entry.dir && open) this.rows(path, depth + 1, out, t);
+    }
+    // Stand on the revealed file once its row exists.
+    if (depth === 0 && this.revealPending && !this.file && this.rowIndex.has(this.selected)) {
+      this.scroll.scroll_to_item(this.rowIndex.get(this.selected));
+      this.revealPending = false;
+    }
+    return out;
+'@
+$source = Replace-Once $source '.rounded(7).cursor_pointer().hover(s => s.bg(t.hover))' '.rounded(7).cursor_pointer().when(path === this.selected, el => el.bg(t.selected)).hover(s => s.bg(t.hover))'
+$source = Replace-Once $source '    const t = theme();' @'
+    const t = theme();
+    this.followReveal(cx);
+'@
+$source = Replace-Once $source 'v_flex().id("files-tree").flex_1().min_h(0).overflow_y_scrollbar().p(6)' 'v_flex().id("files-tree").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.scroll).p(6)'
+$source = Replace-Once $source '  show(path, cx) {' @'
+  // tmr-nvim's reveal (alt-shift-e): open the folders down to nvim's file and stand on its row.
+  revealTo(path, cx) {
+    this.revealPending = false;
+    const root = this.root;
+    if (!root || !path) return;
+    const norm = value => value.replace(/\\/g, "/").replace(/\/+$/, "");
+    const lower = value => window()?.platform === "windows" ? value.toLowerCase() : value;
+    const from = norm(root), to = norm(path);
+    if (lower(to) === lower(from) || !lower(to).startsWith(lower(from) + "/")) {
+      this.error = "Neovim's file is outside this folder.";
+      this.revealNote = true;
+      return;
+    }
+    if (this.revealNote) {
+      this.error = null;
+      this.revealNote = false;
+    }
+    const parts = to.slice(from.length + 1).split("/");
+    let at = "";
+    for (const part of parts.slice(0, -1)) {
+      at = at ? at + "/" + part : part;
+      this.expand(at, cx);
+    }
+    this.selected = parts.join("/");
+    this.revealPending = true;
+  }
+
+  expand(path, cx) {
+    if (this.folders.has(path)) return;
+    this.folders.add(path);
+    if (this.entries.has(path) || this.pending.has(path)) return;
+    const context = this.context;
+    this.pending.add(path);
+    cx.spawn(async cx => {
+      try { await this.loadFolder(path, context); }
+      catch (e) { if (this.current(context)) this.error = String(e); }
+      finally { if (this.context === context) this.pending.delete(path); cx.notify(); }
+    });
+  }
+
+  followReveal(cx) {
+    const reveal = shared("tmr-files.reveal");
+    if (reveal && reveal.n !== this.revealSeen) {
+      this.revealSeen = reveal.n;
+      this.revealTo(reveal.path, cx);
+      // A render may not ask for the next one; the timer does.
+      cx.timer.after(0, cx => cx.notify());
+    }
+  }
+
+  show(path, cx) {
+'@
 
 $encoding = [Text.UTF8Encoding]::new($false)
 $clone = Join-Path $herdrHome "mods/$filesMod"
@@ -121,8 +201,19 @@ if ($clonedSource -cne $generated) {
 }
 Invoke-Herdr check $clone
 
+# The floating block that keeps a copy of tmr-nvim listening for its key commands.
+$controlAdded = $false
+if (!@($tree.floating | Where-Object { $_.id -eq 'tmr-nvim' })) {
+    $tree.floating = @($tree.floating) + [pscustomobject]@{
+        id = 'tmr-nvim'
+        content = [pscustomobject]@{ mod = 'tmr-nvim'; props = [pscustomobject]@{ role = 'control' } }
+        edge = 'bottom'
+        align = 'end'
+    }
+    $controlAdded = $true
+}
 $floats = @($tree.floating | Where-Object { $_.content.mod -eq 'herdr-nvim' })
-if ($entry.content.mod -eq $filesMod -and !$floats) {
+if ($entry.content.mod -eq $filesMod -and !$floats -and !$controlAdded) {
     Write-Output "Files already opens Neovim in '$Layout'."
     return
 }
@@ -139,3 +230,4 @@ $backup = Join-Path $backupDir "$Layout.before-files-$stamp.json"
 [IO.File]::WriteAllText($layoutPath, ($tree | ConvertTo-Json -Depth 100) + "`n", $encoding)
 Write-Output "Files in '$Layout' now opens Neovim through tmr-nvim. Layout backup saved at $backup"
 if ($floats) { Write-Output "Removed $($floats.Count) herdr-nvim floating block(s) from the layout." }
+if ($controlAdded) { Write-Output 'Added the tmr-nvim control block that listens for its key commands.' }
