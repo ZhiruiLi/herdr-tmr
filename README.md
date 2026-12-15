@@ -46,6 +46,12 @@ Select a commit to load its details, and select a file to read its diff in **Uni
 
 History reads the checkout as it is and never fetches. Opening branches, starting an update or rebase, or selecting a working-tree file closes the history.
 
+## Open a file in Neovim
+
+When the herdr-nvim mod is installed, the header of a changed file's diff shows **Open in nvim**. It runs herdr-nvim's launcher, `herdr-nvim open --tab <tab> <file>`, which opens the file in that tab's Neovim and starts it when the tab has none. The button is hidden for files that are not on disk, such as deletions.
+
+TMR only checks whether herdr-nvim's folder exists. Without the mod the button is not shown and nothing else changes.
+
 ## Requirements
 
 - Herdr Desktop with the Desktop mod API. Verified on version 0.1.21 for Windows.

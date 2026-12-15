@@ -1,6 +1,6 @@
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, Scrollbar, v_virtual_list } from "gpui-base";
-import { checking, closeOverlay, exec, focused, layout, openOverlay, panes, props, readTextFile, setShared, settings, shared, spaces, theme, window } from "herdr";
+import { appHome, checking, closeOverlay, exec, focused, layout, notify, openOverlay, panes, props, readTextFile, setShared, settings, shared, spaces, theme, window } from "herdr";
 import { previewRows, splitRows } from "./diff.js";
 import { commitFileDiff, fileDiff, findManifest, gitBranches, gitCommit, gitHistory, readProjects, rebaseRepository, repoLineStats, reposInDirectory, repoStatus, switchGitBranch, updateRepository } from "./scan.js";
 
@@ -159,6 +159,7 @@ export default class Tmr extends View {
     this.allChanges = this.panel;
     this.nextRefresh = 0;
     this.history = null;
+    this.nvimAvailable = false;
     if (checking()) return;
     if (this.diffView) {
       const repo = this.diffView.repo;
@@ -174,6 +175,7 @@ export default class Tmr extends View {
       this.tabId = pane?.tab ?? space?.tabs.find(tab => tab.active)?.id;
       this.refresh(cx);
     }
+    this.detectNvim(cx);
     cx.timer.every(2000, cx => {
       if (window()?.active === false || window()?.visible === false || !this.visible()) return;
       if (this.panel && !this.syncPanelSpace(cx)) return;
@@ -317,6 +319,7 @@ export default class Tmr extends View {
     this.note = "";
     cx.notify();
     cx.spawn(async cx => {
+      this.detectNvim(cx);
       try {
         const manifest = await findManifest(start, readTextFile);
         if (this.scanJob !== job) return;
@@ -810,6 +813,38 @@ export default class Tmr extends View {
     this.selectFile(repo, file, cx);
   }
 
+  // herdr-nvim is optional. Its launcher opens a file in the tab's nvim; the mod's folder says
+  // whether it is installed, and nothing else here depends on it.
+  async detectNvim(cx) {
+    if (checking()) return;
+    const installed = await readTextFile(appHome() + "/mods/herdr-nvim/mod.json").then(text => text !== null, () => false);
+    if (installed === this.nvimAvailable) return;
+    this.nvimAvailable = installed;
+    cx.notify();
+  }
+
+  openInNvim(repo, file, cx) {
+    const here = focused();
+    const tab = this.panel ? here?.tab : this.tabId;
+    const space = this.panel ? here?.space : this.spaceId;
+    if (!tab) {
+      notify({ title: "TMR", body: "Open a tab first.", level: "warning" });
+      return;
+    }
+    const target = repo.root.replace(/\/+$/, "") + "/" + file.path.replaceAll("\\", "/");
+    const bin = window()?.platform === "windows" ? appHome() + "\\mods\\herdr-nvim\\bin\\herdr-nvim.exe" : appHome() + "/mods/herdr-nvim/bin/herdr-nvim";
+    cx.spawn(async () => {
+      try {
+        const result = await exec(bin, ["open", "--tab", tab, ...(space ? ["--space", space] : []), target]);
+        if (result.code !== 0) {
+          notify({ title: "TMR", body: (result.stderr || result.stdout).trim() || "herdr-nvim could not open the file.", level: "error" });
+        }
+      } catch (error) {
+        notify({ title: "TMR", body: "herdr-nvim is not available: " + errorMessage(error), level: "error" });
+      }
+    });
+  }
+
   openDiffDialog(repo, file) {
     openOverlay({ mod: "tmr", kind: "dialog", width: 0.84, height: 0.82,
       props: { diffView: { repo: { root: repo.root, label: repo.label, kind: repo.kind }, file } } });
@@ -890,7 +925,9 @@ export default class Tmr extends View {
     const split = mode === "split";
     const { shown, width } = diffLayout(this.preview, this, split);
     const id = "tmr-diff/" + mode;
-    const selected = this.panel && repo.files?.find(file => file.path === this.selectedFile);
+    const file = repo.files?.find(file => file.path === this.selectedFile);
+    const selected = this.panel && file;
+    const openable = file && this.nvimAvailable && !/[D!~]/.test(file.code);
     return v_flex().id("tmr-diff-preview").size_full().min_h(0).min_w(0)
       .on_size_change(({ width }, cx) => {
         const logicalWidth = width / settings().zoom;
@@ -904,6 +941,7 @@ export default class Tmr extends View {
           .children([["unified", "Unified"], ["split", "Split"]].map(([value, label]) =>
             action("diff-" + value, label, t, () => setShared(modeKey, value), true, mode === value)))
           .child(div().flex_1())
+          .when(Boolean(openable), el => el.child(action("open-in-nvim", "Open in nvim", t, (_event, cx) => this.openInNvim(repo, file, cx))))
           .when(Boolean(selected), el => el.child(action("expand-diff", "Expand", t, () => this.openDiffDialog(repo, selected))))
           .when(Boolean(this.diffView), el => el.child(action("close-diff", "Close", t, () => closeOverlay(props().overlay))))
           .when(this.panel, el => el.child(action("close-diff", "Close", t, (_event, cx) => {
