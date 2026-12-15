@@ -1,6 +1,6 @@
 # TMR for Herdr Desktop
 
-Inspect, update, and switch Git branches across a [UGIT](https://ugit.qq.com/) TMR workspace in one Herdr tab.
+Inspect, update, rebase, and switch Git branches across a [UGIT](https://ugit.qq.com/) TMR workspace in one Herdr tab.
 
 The mod finds the nearest ancestor `tmr.yml` from the active Herdr space's folder and lists the entries in `projects`. Each path is resolved from the directory containing the manifest. The Git repository that holds the manifest is excluded. A project root declared in the manifest and an independently checked-out repository nested under that root are shown separately.
 
@@ -28,6 +28,15 @@ Select a repository and click **Update**. Use **Update all** to update the whole
 - **SVN** updates the current working copy, excludes externals, and leaves conflicts for manual resolution. An SVN checkout containing another manifest checkout is skipped to protect the nested checkout.
 
 Updates use the current checkout and its configured remote and credentials. The manifest supplies the repository list.
+
+## Rebase onto the configured branch
+
+Select a Git repository and click **Rebase**, or use **Rebase all** or **Rebase in scope** for the whole manifest or the current directory scope. TMR rereads `tmr.yml` and compares each repository's current branch with the project's `revision`.
+
+- The same branch is updated like **Update**: fetch its upstream and fast-forward where possible.
+- A different branch first fetches the configured branch from its remote, then rebases the current branch onto that fetched branch, for example `origin/master`. The local configured branch is left where it is.
+
+The report shows each repository's result. A repository with uncommitted changes to tracked files is skipped, and the rebase never stashes local changes. A rebase that stops on conflicts is reported with the commands to continue or abort, and the repository stays in that state until you resolve it. Other local branches are not moved. A rewritten branch needs a force-push to update its remote counterpart.
 
 ## Requirements
 

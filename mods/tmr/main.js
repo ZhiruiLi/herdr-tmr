@@ -2,7 +2,7 @@ import { View, div } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, Scrollbar, v_virtual_list } from "gpui-base";
 import { checking, closeOverlay, exec, focused, layout, openOverlay, panes, props, readTextFile, setShared, settings, shared, spaces, theme, window } from "herdr";
 import { previewRows, splitRows } from "./diff.js";
-import { fileDiff, findManifest, gitBranches, readProjects, repoLineStats, reposInDirectory, repoStatus, switchGitBranch, updateRepository } from "./scan.js";
+import { fileDiff, findManifest, gitBranches, readProjects, rebaseRepository, repoLineStats, reposInDirectory, repoStatus, switchGitBranch, updateRepository } from "./scan.js";
 
 const REFRESH_INTERVAL = 30000;
 const STATUS_WORKERS = 3;
@@ -16,6 +16,10 @@ const DIFF_GUTTER_WIDTH = 39;
 const FILE_STATUS_LABELS = {
   A: "Added", D: "Deleted", M: "Modified", R: "Replaced", C: "Conflict",
   U: "Unmerged", "!": "Missing", "~": "Obstructed", T: "Type changed", S: "Switched"
+};
+const RUNS = {
+  update: { label: "Update", running: "Updating…", progress: "Updating repositories", results: "Update results", run: updateRepository },
+  rebase: { label: "Rebase", running: "Rebasing…", progress: "Rebasing repositories", results: "Rebase results", run: rebaseRepository }
 };
 // Herdr shares module state between copies of a mod, including tabs for the same manifest.
 const activeWrites = new Set();
@@ -321,14 +325,15 @@ export default class Tmr extends View {
     });
   }
 
-  updateRepos(repoRoot, cx) {
+  runRepos(kind, repoRoot, cx) {
     if (this.panel && focused()?.space !== this.spaceId) return;
     if (this.loading || this.busy || !this.manifestPath || !this.results.length) return;
+    const run = RUNS[kind];
     const manifestPath = this.manifestPath;
     const manifestDirectory = this.manifestDirectory;
     const scopeDirectory = this.currentDirectoryOnly ? this.workspaceDirectory : null;
     const key = manifestPath.toLowerCase();
-    const report = { running: true, rows: [], total: 0 };
+    const report = { kind, running: true, rows: [], total: 0 };
     this.updateReport = report;
     this.showUpdateReport = true;
     this.branchPicker = null;
@@ -345,11 +350,11 @@ export default class Tmr extends View {
           : scopeDirectory ? "No TMR repositories in the current directory." : "No repositories in tmr.yml.");
         report.total = targets.length;
         for (const repo of targets) {
-          const row = { root: repo.root, label: repo.label, state: "Updating…", detail: "" };
+          const row = { root: repo.root, label: repo.label, state: run.running, detail: "" };
           report.rows.push(row);
           cx.notify();
           try {
-            Object.assign(row, await updateRepository(exec, repo, repos));
+            Object.assign(row, await run.run(exec, repo, repos));
           } catch (error) {
             Object.assign(row, { state: "Failed", detail: errorMessage(error) });
           }
@@ -367,11 +372,12 @@ export default class Tmr extends View {
 
   renderUpdateReport(t) {
     const report = this.updateReport;
-    const finished = report.rows.filter(row => row.state !== "Updating…").length;
+    const run = RUNS[report.kind] ?? RUNS.update;
+    const finished = report.rows.filter(row => row.state !== run.running).length;
     const issues = report.rows.filter(row => ["Failed", "Skipped", "Conflicts"].includes(row.state)).length;
     const summary = report.running
-      ? "Updating repositories · " + finished + " / " + report.total
-      : "Update results · " + finished + " processed" + (issues ? " · " + issues + " need attention" : "");
+      ? run.progress + " · " + finished + " / " + report.total
+      : run.results + " · " + finished + " processed" + (issues ? " · " + issues + " need attention" : "");
     const rows = v_flex().p(10).gap(8)
       .when(Boolean(report.error), el => el.child(div().text_color(t.ansi1).child(report.error)))
       .children(report.rows.map(row => v_flex().id("update/" + row.root).gap(4).px(9).py(7).rounded(5).bg(t.raised)
@@ -573,9 +579,13 @@ export default class Tmr extends View {
           .when(repo.kind === "git" && !repo.error && Boolean(repo.revision), el => el.child(
             action("open-branches", "Branches…", t, (_event, cx) => this.openBranches(repo, cx), !this.busy)))
           .when(repo.kind === "git" || repo.kind === "svn", el => el.child(
-            action("update-repository", "Update", t, (_event, cx) => this.updateRepos(repo.root, cx),
+            action("update-repository", "Update", t, (_event, cx) => this.runRepos("update", repo.root, cx),
               !this.busy && !this.loading))))
-        .child(repositoryVersion(repo, t)))
+        .child(h_flex().gap(8).items_center()
+          .child(div().flex_1().min_w(0).child(repositoryVersion(repo, t)))
+          .when(repo.kind === "git" && Boolean(repo.expectedBranch), el => el.child(
+            action("rebase-repository", "Rebase", t, (_event, cx) => this.runRepos("rebase", repo.root, cx),
+              !this.busy && !this.loading)))))
       .child(div().flex_1().min_h(0).relative()
         .child(scroll("tmr-files/" + repo.root, list)))
       .when(files.length > FILE_LIMIT, el => el.child(message("Showing the first " + FILE_LIMIT + " of " + files.length + " changed files.", t)));
@@ -655,9 +665,12 @@ export default class Tmr extends View {
       (_event, cx) => this.refresh(cx), !this.loading && !this.busy);
   }
 
-  renderUpdateAll(t) {
-    return action("tmr-update-all", this.updateReport?.running ? "Updating…" : this.currentDirectoryOnly ? "Update in scope" : "Update all", t,
-      (_event, cx) => this.updateRepos(null, cx), !this.loading && !this.busy && this.results.length > 0);
+  renderRun(kind, t) {
+    const run = RUNS[kind];
+    const label = this.updateReport?.running && this.updateReport.kind === kind
+      ? run.running : this.currentDirectoryOnly ? run.label + " in scope" : run.label + " all";
+    return action("tmr-" + kind + "-all", label, t,
+      (_event, cx) => this.runRepos(kind, null, cx), !this.loading && !this.busy && this.results.length > 0);
   }
 
   renderPanel(cx, t) {
@@ -688,7 +701,8 @@ export default class Tmr extends View {
       .child(h_flex().gap(5).items_center()
         .child(div().flex_1().font_semibold().child("TMR"))
         .child(this.renderRefresh(t))
-        .child(this.renderUpdateAll(t)))
+        .child(this.renderRun("update", t))
+        .child(this.renderRun("rebase", t)))
       .when(Boolean(this.manifestPath), el => el
         .child(div().truncate().text_size(11).text_color(t.muted).tooltip(this.manifestPath).child(this.manifestPath))
         .child(this.renderScope(t, scopeEnabled))
@@ -737,7 +751,8 @@ export default class Tmr extends View {
         .when(Boolean(this.manifestPath), el => el.child(div().flex_none().text_size(11).text_color(t.muted)
           .child(changed + " changed / " + this.results.length + " repos")))
         .child(this.renderRefresh(t))
-        .child(this.renderUpdateAll(t)))
+        .child(this.renderRun("update", t))
+        .child(this.renderRun("rebase", t)))
       .child(h_flex().flex_1().min_h(0).min_w(0)
         .child(div().w(226).flex_none().h_full().min_h(0).border_r(1).border_color(t.border)
           .child(scroll("tmr-repositories", this.renderRepositoryList(t, fileCount))))

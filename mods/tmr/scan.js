@@ -6,6 +6,7 @@ const GIT_READ = ["--no-optional-locks", ...GIT, "-c", "diff.autoRefreshIndex=fa
 const GIT_DIFF = [...GIT_READ, "diff", "--no-ext-diff", "--no-textconv", "--no-color"];
 const LOCAL_REF = "refs/heads/";
 const REMOTE_REF = "refs/remotes/";
+const REF_FIELDS = "%(refname)%00%(objectname)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(upstream)";
 const UPDATE_TIMEOUT = 600000;
 const SVN = ["--non-interactive"];
 const SVN_CODES = {
@@ -167,7 +168,7 @@ async function updateGit(exec, repo, repos) {
   if (head.code !== 0) throw new Error(head.stderr.trim() || "Cannot read the current Git branch.");
   const branch = head.stdout.trim();
   const refs = await git([
-    "for-each-ref", "--format=%(refname)%00%(objectname)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(upstream)", branch
+    "for-each-ref", "--format=" + REF_FIELDS, branch
   ]);
   const [, tip, remote, remoteRef, upstream] = refs.split(/\r?\n/)
     .map(line => line.split("\0")).find(fields => fields[0] === branch) ?? [];
@@ -207,6 +208,75 @@ async function updateGit(exec, repo, repos) {
   return { state: "Updated", detail: tip.slice(0, 8) + " → " + target.slice(0, 8) };
 }
 
+function refLabel(ref) {
+  if (ref.startsWith(REMOTE_REF)) return ref.slice(REMOTE_REF.length);
+  if (ref.startsWith(LOCAL_REF)) return ref.slice(LOCAL_REF.length);
+  return ref;
+}
+
+const UNMERGED = /^(?:DD|AU|UD|UA|DU|AA|UU) /;
+
+async function trackedChanges(git) {
+  const status = (await git(["status", "--porcelain", "--untracked-files=no"])).trim();
+  return { changed: Boolean(status), unmerged: status.split(/\r?\n/).some(line => UNMERGED.test(line)) };
+}
+
+async function rebaseGit(exec, repo, repos, branch, expected) {
+  const git = args => command(exec, repo, "git", [...GIT_READ, ...args]);
+  const output = await git(["for-each-ref", "--format=" + REF_FIELDS, branch, LOCAL_REF + expected]);
+  const fields = new Map(output.split(/\r?\n/).filter(Boolean).map(line => line.split("\0")).map(parts => [parts[0], parts]));
+  const [, tip, currentRemote] = fields.get(branch) ?? [];
+  if (!tip) return { state: "Skipped", detail: "Check out a local branch with at least one commit." };
+  const configured = fields.get(LOCAL_REF + expected);
+  const [, , configuredRemote, configuredRemoteRef, configuredUpstream] = configured ?? [];
+
+  const changes = await trackedChanges(git);
+  if (changes.changed) {
+    return { state: "Skipped", detail: changes.unmerged ? "Resolve or abort the conflicts in this checkout first." : "Commit or stash local changes before rebasing." };
+  }
+
+  // The configured branch's own remote when it tracks one, else the current branch's, else origin.
+  const remote = configuredRemote || (currentRemote && currentRemote !== "." ? currentRemote : "origin");
+  let base;
+  if (configured && remote === ".") {
+    base = configuredRemoteRef;
+  } else {
+    base = configuredUpstream?.startsWith(REMOTE_REF) ? configuredUpstream : REMOTE_REF + remote + "/" + expected;
+    await command(exec, repo, "git", [
+      ...GIT, "fetch", "--no-tags", "--no-prune", "--no-prune-tags", "--no-recurse-submodules",
+      "--no-auto-maintenance", "--no-write-fetch-head", "--refmap=", "--", remote, "+" + (configuredRemoteRef || LOCAL_REF + expected) + ":" + base
+    ], UPDATE_TIMEOUT);
+  }
+  const target = (await git(["rev-parse", "--verify", base + "^{commit}"])).trim();
+  await protectNestedGitCheckouts(exec, repo, target, repos, tip);
+  const [checkedOut, currentBranch] = await Promise.all([
+    git(["rev-parse", "--verify", "HEAD"]), git(["rev-parse", "--symbolic-full-name", "HEAD"])
+  ]);
+  if (currentBranch.trim() !== branch || checkedOut.trim() !== tip) {
+    throw new Error("The checkout changed while preparing the rebase. Try again.");
+  }
+
+  try {
+    await command(exec, repo, "git", [
+      ...GIT, "-c", "submodule.recurse=false", "-c", "rebase.updateRefs=false",
+      "rebase", "--no-autostash", "--", target
+    ], UPDATE_TIMEOUT);
+  } catch (error) {
+    const status = await repoStatus(exec, repo).catch(() => null);
+    const conflicts = status?.files.some(file => file.code.includes("U") || file.code === "AA" || file.code === "DD");
+    if (!conflicts) throw error;
+    return {
+      state: "Conflicts",
+      detail: error.message + "\nResolve the conflicts, then run git rebase --continue or git rebase --abort."
+    };
+  }
+
+  const after = (await git(["rev-parse", "--verify", "HEAD"])).trim();
+  const onto = refLabel(base);
+  if (after === tip) return { state: "Up to date", detail: refLabel(branch) + " is already based on " + onto + "." };
+  return { state: "Rebased", detail: refLabel(branch) + " " + tip.slice(0, 8) + " → " + after.slice(0, 8) + " onto " + onto };
+}
+
 export async function updateRepository(exec, repo, repos) {
   if (repo.kind === "git") return updateGit(exec, repo, repos);
   if (repo.kind !== "svn") return { state: "Skipped", detail: "Unsupported repository type: " + repo.kind };
@@ -219,6 +289,22 @@ export async function updateRepository(exec, repo, repos) {
   if (conflicts) return { state: "Conflicts", detail: revision + " · " + conflicts + " path(s) need resolution." };
   if (/^Skipped\b/m.test(output)) return { state: "Skipped", detail: output.trim() };
   return { state: "Completed", detail: revision };
+}
+
+export async function rebaseRepository(exec, repo, repos) {
+  if (repo.kind !== "git") return { state: "Skipped", detail: "Rebase requires a Git checkout" };
+  await assertGitRoot(exec, repo);
+  if (!repo.expectedBranch) return { state: "Skipped", detail: "tmr.yml has no branch for this project." };
+  const head = await exec("git", [...GIT_READ, "symbolic-ref", "--quiet", "HEAD"], { cwd: repo.root, timeout: 20000 });
+  if (head.code === 1) {
+    const git = args => command(exec, repo, "git", [...GIT_READ, ...args]);
+    const { unmerged } = await trackedChanges(git);
+    return { state: "Skipped", detail: unmerged ? "Resolve or abort the conflicts in this checkout first." : "Check out a local branch to rebase." };
+  }
+  if (head.code !== 0) throw new Error(head.stderr.trim() || "Cannot read the current Git branch.");
+  const branch = head.stdout.trim();
+  if (branch === LOCAL_REF + repo.expectedBranch) return updateGit(exec, repo, repos);
+  return rebaseGit(exec, repo, repos, branch, repo.expectedBranch);
 }
 
 export function parseGitStatus(text) {
