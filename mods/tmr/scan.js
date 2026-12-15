@@ -5,6 +5,7 @@ const GIT = ["--literal-pathspecs", "-c", "core.fsmonitor=false"];
 const GIT_READ = ["--no-optional-locks", ...GIT, "-c", "diff.autoRefreshIndex=false"];
 const LOCAL_REF = "refs/heads/";
 const REMOTE_REF = "refs/remotes/";
+const UPDATE_TIMEOUT = 600000;
 const SVN = ["--non-interactive"];
 const SVN_CODES = {
   added: "A", conflicted: "C", deleted: "D", incomplete: "!", missing: "!",
@@ -40,7 +41,7 @@ export async function findManifest(start, read) {
   for (let directory = slashPath(start); directory; directory = parentPath(directory)) {
     const path = joinPath(directory, "tmr.yml");
     const text = await read(path);
-    if (text !== null) return { path, repos: readProjects(directory, text) };
+    if (text !== null) return { path, directory, repos: readProjects(directory, text) };
   }
   return null;
 }
@@ -110,25 +111,95 @@ export async function switchGitBranch(exec, repo, branch, repos) {
   const name = ref.slice(LOCAL_REF.length);
   if (!remote && name === "-") throw new Error("Git reserves '-' for the previous branch");
 
-  const prefix = pathKey(repo.root) + "/";
-  const children = repos.map(child => pathKey(child.root)).filter(root => root.startsWith(prefix));
-  if (children.length) {
-    // Compare against the index: a difference at or under another checkout can rewrite its files.
-    const changed = await command(exec, repo, "git", [
-      ...GIT_READ, "diff", "--cached", "--name-only", "-z", "--no-renames",
-      "--no-ext-diff", "--ignore-submodules=none", ref, "--"
-    ]);
-    if (changed && !changed.endsWith("\0")) throw new Error("Incomplete Git diff output");
-    const touched = changed.split("\0").filter(Boolean).map(path => pathKey(joinPath(repo.root, path)));
-    const affected = children.find(child => touched.some(path =>
-      path === child || path.startsWith(child + "/") || child.startsWith(path + "/")));
-    if (affected) throw new Error("This branch would change files in a nested TMR checkout: " + affected.slice(prefix.length));
-  }
-
+  await protectNestedGitCheckouts(exec, repo, ref, repos);
   await command(exec, repo, "git", [
     ...GIT, "switch", "--no-guess", "--no-overwrite-ignore", "--no-recurse-submodules",
     ...(remote ? ["--track=direct", "--", ref] : ["--", name])
-  ], 600000);
+  ], UPDATE_TIMEOUT);
+}
+
+function nestedPaths(repo, repos) {
+  const prefix = pathKey(repo.root) + "/";
+  return repos.map(child => pathKey(child.root).startsWith(prefix) ? slashPath(child.root).slice(prefix.length) : null)
+    .filter(Boolean);
+}
+
+async function protectNestedGitCheckouts(exec, repo, target, repos, from = "--cached") {
+  const children = nestedPaths(repo, repos);
+  if (!children.length) return;
+  const changed = await command(exec, repo, "git", [
+    ...GIT_READ, "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff",
+    "--ignore-submodules=none", from, target, "--"
+  ]);
+  if (changed && !changed.endsWith("\0")) throw new Error("Incomplete Git diff output");
+  const paths = changed.split("\0").filter(Boolean).map(path => pathKey(joinPath(repo.root, path)));
+  const affected = children.find(child => {
+    const root = pathKey(joinPath(repo.root, child));
+    return paths.some(path => path === root || path.startsWith(root + "/") || root.startsWith(path + "/"));
+  });
+  if (affected) throw new Error("The target would change files in a nested TMR checkout: " + affected);
+}
+
+async function updateGit(exec, repo, repos) {
+  await assertGitRoot(exec, repo);
+  const git = args => command(exec, repo, "git", [...GIT_READ, ...args]);
+  const head = await exec("git", [...GIT_READ, "symbolic-ref", "--quiet", "HEAD"], { cwd: repo.root, timeout: 20000 });
+  if (head.code === 1) return { state: "Skipped", detail: "Check out a local branch with at least one commit." };
+  if (head.code !== 0) throw new Error(head.stderr.trim() || "Cannot read the current Git branch.");
+  const branch = head.stdout.trim();
+  const refs = await git([
+    "for-each-ref", "--format=%(refname)%00%(objectname)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(upstream)", branch
+  ]);
+  const [, tip, remote, remoteRef, upstream] = refs.split(/\r?\n/)
+    .map(line => line.split("\0")).find(fields => fields[0] === branch) ?? [];
+  if (!tip) return { state: "Skipped", detail: "Check out a local branch with at least one commit." };
+  if (!remote || !remoteRef) return { state: "Skipped", detail: "The current branch has no configured upstream." };
+
+  if (remote !== ".") {
+    if (!upstream?.startsWith(REMOTE_REF)) {
+      return { state: "Skipped", detail: "The upstream is outside Git's remote-tracking refs." };
+    }
+    await command(exec, repo, "git", [
+      ...GIT, "fetch", "--no-tags", "--no-prune", "--no-prune-tags", "--no-recurse-submodules",
+      "--no-auto-maintenance", "--no-write-fetch-head", "--refmap=", "--", remote, "+" + remoteRef + ":" + upstream
+    ], UPDATE_TIMEOUT);
+  }
+  const target = (await git(["rev-parse", "--verify", (remote === "." ? remoteRef : upstream) + "^{commit}"])).trim();
+  const counts = (await git(["rev-list", "--left-right", "--count", tip + "..." + target])).trim();
+  const [ahead, behind] = counts.split(/\s+/).map(Number);
+  if (!behind) {
+    return { state: "Up to date", detail: ahead ? "Ahead of upstream by " + ahead + " commit(s)." : "" };
+  }
+  if (ahead) throw new Error("The current branch and its upstream have diverged. Update requires a fast-forward.");
+  await protectNestedGitCheckouts(exec, repo, target, repos, tip);
+  await protectNestedGitCheckouts(exec, repo, target, repos);
+  const [checkedOut, currentBranch] = await Promise.all([
+    git(["rev-parse", "--verify", "HEAD"]), git(["rev-parse", "--symbolic-full-name", "HEAD"])
+  ]);
+  if (currentBranch.trim() !== branch || checkedOut.trim() !== tip) {
+    throw new Error("The checkout changed during the update. Try again.");
+  }
+  await command(exec, repo, "git", [
+    ...GIT, "-c", "submodule.recurse=false", "merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", "--", target
+  ], UPDATE_TIMEOUT);
+  if ((await git(["rev-parse", "--verify", "HEAD"])).trim() !== target) {
+    throw new Error("Git finished without advancing to the fetched commit. Check the repository's merge settings.");
+  }
+  return { state: "Updated", detail: tip.slice(0, 8) + " → " + target.slice(0, 8) };
+}
+
+export async function updateRepository(exec, repo, repos) {
+  if (repo.kind === "git") return updateGit(exec, repo, repos);
+  if (repo.kind !== "svn") return { state: "Skipped", detail: "Unsupported repository type: " + repo.kind };
+  await svnRevision(exec, repo);
+  const child = nestedPaths(repo, repos)[0];
+  if (child) return { state: "Skipped", detail: "This SVN checkout contains a nested TMR checkout: " + child };
+  const output = await command(exec, repo, "svn", ["update", "--accept", "postpone", "--ignore-externals", ...SVN, "--", "."], UPDATE_TIMEOUT);
+  const { revision, files } = await repoStatus(exec, repo);
+  const conflicts = files.filter(file => file.code.includes("C")).length;
+  if (conflicts) return { state: "Conflicts", detail: revision + " · " + conflicts + " path(s) need resolution." };
+  if (/^Skipped\b/m.test(output)) return { state: "Skipped", detail: output.trim() };
+  return { state: "Completed", detail: revision };
 }
 
 export function parseGitStatus(text) {
@@ -188,6 +259,14 @@ export function parseSvnStatus(text) {
   return files;
 }
 
+async function svnRevision(exec, repo) {
+  const info = await command(exec, repo, "svn", ["info", "--xml", ...SVN, "--", "."]);
+  const entry = firstElement(parseXml(info).root, "entry");
+  const root = xmlText(firstElement(firstElement(entry, "wc-info"), "wcroot-abspath"));
+  if (!root || pathKey(root) !== pathKey(repo.root)) throw new Error("This directory has no independent SVN checkout");
+  return "r" + entry.attributes.revision;
+}
+
 export async function repoStatus(exec, repo) {
   if (repo.kind === "git") {
     await assertGitRoot(exec, repo);
@@ -196,12 +275,9 @@ export async function repoStatus(exec, repo) {
     return parseGitStatus(text);
   }
   if (repo.kind === "svn") {
-    const info = await command(exec, repo, "svn", ["info", "--xml", ...SVN, "--", "."]);
-    const entry = firstElement(parseXml(info).root, "entry");
-    const root = xmlText(firstElement(firstElement(entry, "wc-info"), "wcroot-abspath"));
-    if (!root || pathKey(root) !== pathKey(repo.root)) throw new Error("This directory has no independent SVN checkout");
+    const revision = await svnRevision(exec, repo);
     const status = await command(exec, repo, "svn", ["status", "--xml", "--ignore-externals", ...SVN, "--", "."]);
-    return { revision: "r" + entry.attributes.revision, files: parseSvnStatus(status) };
+    return { revision, files: parseSvnStatus(status) };
   }
   throw new Error("Unsupported repository type: " + repo.kind);
 }

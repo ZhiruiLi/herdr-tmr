@@ -1,13 +1,15 @@
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, Scrollbar, v_virtual_list } from "gpui-base";
 import { checking, exec, focused, panes, props, readTextFile, settings, spaces, theme, window } from "herdr";
-import { fileDiff, findManifest, gitBranches, repoStatus, switchGitBranch } from "./scan.js";
+import { fileDiff, findManifest, gitBranches, readProjects, repoStatus, switchGitBranch, updateRepository } from "./scan.js";
 
 const REFRESH_INTERVAL = 30000;
 const STATUS_WORKERS = 3;
 const FILE_LIMIT = 1000;
 const BRANCH_LIMIT = 200;
 const PREVIEW_LIMIT = 400000;
+// Herdr shares module state between copies of a mod, including tabs for the same manifest.
+const activeWrites = new Set();
 
 function errorMessage(error) {
   return error?.message || String(error);
@@ -59,8 +61,12 @@ export default class Tmr extends View {
     return here?.space === this.spaceId && here?.tab === this.tabId;
   }
 
+  get busy() {
+    return this.switching || this.updateReport?.running || activeWrites.has(this.manifestPath?.toLowerCase());
+  }
+
   refresh(cx) {
-    if (this.loading || this.switching) return;
+    if (this.loading || this.busy) return;
     const space = spaces().find(space => space.id === this.spaceId);
     const here = focused();
     const start = props()?.cwd || space?.folder || (here?.space === this.spaceId ? here?.cwd : null);
@@ -90,6 +96,7 @@ export default class Tmr extends View {
           return;
         }
         this.manifestPath = manifest.path;
+        this.manifestDirectory = manifest.directory;
         const previous = new Map(this.results.map(repo => [repo.root, repo]));
         const repos = manifest.repos.map(repo => {
           const old = previous.get(repo.root);
@@ -145,7 +152,8 @@ export default class Tmr extends View {
   }
 
   openBranches(repo, cx) {
-    if (this.switching) return;
+    if (this.busy) return;
+    this.showUpdateReport = false;
     const input = InputState.new({ placeholder: "Filter branches…" });
     const picker = { input, query: "", branches: null };
     this.branchPicker = picker;
@@ -170,13 +178,15 @@ export default class Tmr extends View {
 
   switchBranch(repo, picker, cx) {
     const branch = picker.target;
-    if (this.branchPicker !== picker || !branch || branch.current || this.switching || this.loading || repo.error) return;
+    if (this.branchPicker !== picker || !branch || branch.current || this.busy || this.loading || repo.error) return;
+    const key = this.manifestPath.toLowerCase();
+    activeWrites.add(key);
     this.switching = true;
     picker.switchError = "";
     cx.notify();
     cx.spawn(async cx => {
       try {
-        await switchGitBranch(exec, repo, branch, this.results);
+        await switchGitBranch(exec, repo, branch, this.results).finally(() => activeWrites.delete(key));
       } catch (error) {
         picker.switchError = errorMessage(error);
       } finally {
@@ -185,6 +195,73 @@ export default class Tmr extends View {
         this.refresh(cx);
       }
     });
+  }
+
+  updateRepos(repoRoot, cx) {
+    if (this.loading || this.busy || !this.manifestPath || !this.results.length) return;
+    const manifestPath = this.manifestPath;
+    const manifestDirectory = this.manifestDirectory;
+    const key = manifestPath.toLowerCase();
+    const report = { running: true, rows: [], total: 0 };
+    this.updateReport = report;
+    this.showUpdateReport = true;
+    this.branchPicker = null;
+    activeWrites.add(key);
+    cx.notify();
+    cx.spawn(async cx => {
+      try {
+        const text = await readTextFile(manifestPath);
+        if (text === null) throw new Error("The TMR manifest is missing.");
+        const repos = readProjects(manifestDirectory, text);
+        const targets = repoRoot ? repos.filter(repo => repo.root === repoRoot) : repos;
+        if (!targets.length) throw new Error(repoRoot ? "The selected repository is no longer in tmr.yml." : "No repositories in tmr.yml.");
+        report.total = targets.length;
+        for (const repo of targets) {
+          const row = { root: repo.root, label: repo.label, state: "Updating…", detail: "" };
+          report.rows.push(row);
+          cx.notify();
+          try {
+            Object.assign(row, await updateRepository(exec, repo, repos));
+          } catch (error) {
+            Object.assign(row, { state: "Failed", detail: errorMessage(error) });
+          }
+          cx.notify();
+        }
+      } catch (error) {
+        report.error = errorMessage(error);
+      } finally {
+        activeWrites.delete(key);
+        report.running = false;
+        this.refresh(cx);
+      }
+    });
+  }
+
+  renderUpdateReport(t) {
+    const report = this.updateReport;
+    const finished = report.rows.filter(row => row.state !== "Updating…").length;
+    const issues = report.rows.filter(row => ["Failed", "Skipped", "Conflicts"].includes(row.state)).length;
+    const summary = report.running
+      ? "Updating repositories · " + finished + " / " + report.total
+      : "Update results · " + finished + " processed" + (issues ? " · " + issues + " need attention" : "");
+    const rows = v_flex().p(10).gap(8)
+      .when(Boolean(report.error), el => el.child(div().text_color(t.ansi1).child(report.error)))
+      .children(report.rows.map(row => v_flex().id("update/" + row.root).gap(4).px(9).py(7).rounded(5).bg(t.raised)
+        .child(h_flex().gap(8).items_center()
+          .child(div().flex_1().min_w(0).truncate().child(row.label))
+          .child(div().flex_none().text_size(11).text_color(
+            ["Failed", "Conflicts"].includes(row.state) ? t.ansi1 : row.state === "Skipped" ? t.muted : t.accent
+          ).child(row.state)))
+        .when(Boolean(row.detail), el => el.child(v_flex().text_size(12).text_color(t.muted)
+          .children(row.detail.split(/\r?\n/).map(line => div().child(line || " ")))))));
+    return v_flex().size_full().min_h(0)
+      .child(h_flex().flex_none().px(10).py(7).gap(8).items_center().border_b(1).border_color(t.border)
+        .child(div().flex_1().min_w(0).truncate().font_semibold().child(summary))
+        .child(action("close-update-results", "Close", t, (_event, cx) => {
+          this.showUpdateReport = false;
+          cx.notify();
+        }, !report.running)))
+      .child(div().flex_1().min_h(0).child(scroll("tmr-update-report", rows)));
   }
 
   renderBranchPicker(repo, t) {
@@ -200,7 +277,7 @@ export default class Tmr extends View {
           .child(div().text_size(11).text_color(branch.current ? t.accent : t.muted)
             .child(branch.current ? "Current" : branch.remote ? "Remote-tracking" : "Local"))))
       : message(picker.loadError || (matches ? "No matching branches." : "Reading branches…"), t);
-    const enabled = Boolean(picker.target && !this.switching && !this.loading && !repo.error);
+    const enabled = Boolean(picker.target && !this.busy && !this.loading && !repo.error);
     return v_flex().size_full().min_h(0).min_w(0)
       .child(h_flex().flex_none().px(10).py(7).gap(8).items_center().border_b(1).border_color(t.border)
         .child(div().flex_1().h(32).min_w(0).px(8).rounded(5).border_1().border_color(t.input)
@@ -265,8 +342,9 @@ export default class Tmr extends View {
           .when(this.selectedFile === file.path, row => row.bg(t.selected))
           .hover(row => row.bg(t.hover)).cursor_pointer()
           .on_click((_event, cx) => {
-            if (this.switching) return;
+            if (this.switching || this.updateReport?.running) return;
             this.branchPicker = null;
+            this.showUpdateReport = false;
             this.selectFile(repo, file, cx);
           })
           .child(div().flex_none().w(23).text_size(11).text_color(t.accent).child(file.code))
@@ -276,7 +354,10 @@ export default class Tmr extends View {
         .child(h_flex().gap(8).items_center()
           .child(div().flex_1().min_w(0).truncate().font_semibold().child(repo.label))
           .when(repo.kind === "git" && !repo.error && Boolean(repo.revision), el => el.child(
-            action("open-branches", "Branches…", t, (_event, cx) => this.openBranches(repo, cx), !this.switching))))
+            action("open-branches", "Branches…", t, (_event, cx) => this.openBranches(repo, cx), !this.busy)))
+          .when(repo.kind === "git" || repo.kind === "svn", el => el.child(
+            action("update-repository", "Update", t, (_event, cx) => this.updateRepos(repo.root, cx),
+              !this.busy && !this.loading))))
         .child(div().truncate().text_color(t.muted).text_size(11)
           .child([repo.kind.toUpperCase(), repo.revision, repo.tracking].filter(Boolean).join(" · "))))
       .child(div().flex_1().min_h(0).relative()
@@ -316,14 +397,18 @@ export default class Tmr extends View {
         .when(this.results.length > 0, el => el.child(div().flex_none().text_size(11).text_color(t.muted)
           .child(changed + " changed / " + this.results.length + " repos")))
         .child(action("tmr-refresh", this.loading ? "Refreshing…" : "Refresh", t,
-          (_event, cx) => this.refresh(cx), !this.loading && !this.switching)))
+          (_event, cx) => this.refresh(cx), !this.loading && !this.busy))
+        .child(action("tmr-update-all", this.updateReport?.running ? "Updating…" : "Update all", t,
+          (_event, cx) => this.updateRepos(null, cx), !this.loading && !this.busy && this.results.length > 0)))
       .child(h_flex().flex_1().min_h(0).min_w(0)
         .child(div().w(226).flex_none().h_full().min_h(0).border_r(1).border_color(t.border)
           .child(scroll("tmr-repositories", this.renderRepositoryList(t))))
         .when(Boolean(repo), el => el
           .child(div().w(320).flex_none().h_full().min_h(0).border_r(1).border_color(t.border)
-            .child(this.renderFiles(repo, t)))
-          .child(div().flex_1().h_full().min_w(0).min_h(0)
-            .child(this.branchPicker ? this.renderBranchPicker(repo, t) : this.renderPreview(t)))));
+            .child(this.renderFiles(repo, t))))
+        .child(div().flex_1().h_full().min_w(0).min_h(0)
+          .child(this.showUpdateReport ? this.renderUpdateReport(t)
+            : this.branchPicker && repo ? this.renderBranchPicker(repo, t)
+              : repo ? this.renderPreview(t) : div())));
   }
 }

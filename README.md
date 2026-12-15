@@ -1,6 +1,6 @@
 # TMR for Herdr Desktop
 
-Inspect repository status and switch Git branches across a UGIT TMR workspace in one Herdr tab.
+Inspect, update, and switch Git branches across a [UGIT](https://ugit.qq.com/) TMR workspace in one Herdr tab.
 
 The mod finds the nearest ancestor `tmr.yml` from the active Herdr space's folder and lists the entries in `projects`. Each path is resolved from the directory containing the manifest. The Git repository that holds the manifest is excluded. A project root declared in the manifest and an independently checked-out repository nested under that root are shown separately.
 
@@ -11,6 +11,15 @@ Select a repository to see its changed files, then select a file to see its diff
 Select a Git repository, click **Branches…**, and filter by branch name. Choose a local branch and click **Switch**. For an already-fetched remote-tracking branch, **Track and switch** creates its local tracking branch. If that local branch already exists, select it in the list.
 
 Switching applies to the selected Git checkout. Git preserves compatible local changes and reports conflicts or branches checked out in another worktree. The mod also checks whether the target would change paths belonging to a nested TMR checkout. The status view refreshes after each switch attempt. Remote-tracking branches reflect the last fetch.
+
+## Update checkouts
+
+Select a repository and click **Update**, or click **Update all** in the header to process all entries in the current TMR manifest. The report shows progress and each repository's result. A failure or skip leaves the other repositories in the batch eligible to update. **Refresh** rereads local status.
+
+- **Git** fetches the current branch's configured upstream and fast-forwards where possible. Branches without an upstream and detached checkouts are skipped. Divergence, overlapping local edits, and changes targeting nested TMR checkouts are reported.
+- **SVN** updates the current working copy, excludes externals, and leaves conflicts for manual resolution. An SVN checkout containing another manifest checkout is skipped to protect the nested checkout.
+
+Updates use the current checkout and its configured remote and credentials. The manifest supplies the repository list.
 
 ## Requirements
 

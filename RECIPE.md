@@ -1,16 +1,17 @@
 # TMR
 
-Open a TMR tab in Herdr to see the Git and SVN checkouts that make up a workspace. Pick a repository to see its local changes, pick a file to read its diff, or open **Branches…** to switch the selected Git checkout.
+Open a TMR tab in Herdr to see the Git and SVN checkouts that make up a workspace. Pick a repository to see its local changes or update it, pick a file to read its diff, or open **Branches…** to switch the selected Git checkout. **Update all** synchronizes the entire manifest and shows the results.
 
 ![TMR](preview.png)
 
 ## What you see
 
-- A 43 px header with **TMR**, the full path to the manifest, the number of changed repositories out of the total, and **Refresh**. Use a 13 px interface and an 11 px secondary label.
+- A 43 px header with **TMR**, the full path to the manifest, the number of changed repositories out of the total, **Refresh**, and **Update all**. Use a 13 px interface and an 11 px secondary label.
 - A scrollable, 226 px repository column in manifest order. Each row shows the repository name and changed-file count, with its manifest-relative path and Git branch or SVN root revision below in 11 px text. Git shows nonzero ahead and behind counts against the locally known upstream. Errors get a red label. Use the theme's selected background for the selected repository.
-- A 320 px file column with the selected repository's path, version and, for Git, **Branches…**. Each changed file gets a 26 px row with a compact status code and its relative path. A clean checkout says **No local changes**.
+- A 320 px file column with the selected repository's path, version, and **Update**. Git checkouts also show **Branches…**. Each changed file gets a 26 px row with a compact status code and its relative path. A clean checkout says **No local changes**.
 - The rest of the tab shows a scrollable diff in a 12 px monospace font with 21 px rows. Use the theme's green and red for added and removed lines and its accent for hunk headers. The branch picker replaces this area when open. It has a search field and **Close** at the top, a scrollable list of 28 px rows, and the selected target and switch button at the bottom. The current branch is marked **Current**. Other rows are marked **Local** or **Remote-tracking**.
 - Use the active Herdr theme's background, foreground, muted text, border, hover and selected colors. Flexible diff and branch panes fill the available width. There are no agent-status indicators.
+- During an update, the right pane shows progress and a scrollable report with one row per attempted repository. Each row shows its result and any error details. **Close** returns to the diff after the update finishes.
 
 ## How it behaves
 
@@ -18,7 +19,8 @@ Open a TMR tab in Herdr to see the Git and SVN checkouts that make up a workspac
 - Start scanning on open. Schedule the next scan 30 seconds after the last one finishes and run it while the tab is selected and the window is focused and visible. **Refresh** starts a scan immediately. On first load pick the first changed repository, or the first repository if all are clean.
 - Clicking a repository selects it and clears the previous file selection. Clicking a file opens its diff. Show Git's staged and working-tree diffs separately. Show untracked text as additions and give binary or unreadable files a text fallback. Hover highlights selectable rows and buttons.
 - **Branches…** focuses the filter. Match names case-insensitively. Clicking a branch selects the target, then **Switch** applies a local branch or **Track and switch** creates and selects a local branch from an already-fetched remote-tracking branch. The current branch is informational. Close the picker following success. On failure keep it open and show Git's error. Refresh the status after either outcome.
-- Disable another switch or refresh while a switch runs. Switching a parent checkout must reject changes to a nested TMR checkout. SVN continues to show status and diffs.
+- **Update** processes the selected checkout. **Update all** rereads the manifest and processes its entries in order, continuing after failures and skips. Refresh the status when the job finishes. Disable other updates, switches, and refreshes while a write is in progress.
+- Git updates the current branch against its configured upstream and reports divergence, missing upstreams, detached checkouts and overlapping changes. SVN updates the current working copy and reports conflicts for manual resolution.
 
 ## Built from
 
@@ -28,6 +30,7 @@ Open a TMR tab in Herdr to see the Git and SVN checkouts that make up a workspac
 - Parse YAML's `projects` list for `name`, `path` and `repoType` (default Git). Resolve paths relative to the manifest, skip an entry pointing to the manifest directory, reject absolute paths, traversal and duplicate checkout paths. Include separately declared project roots and nested checkouts. Bundle YAML and XML parsers that can run without Node, and include their licenses.
 - Use Herdr's `exec(program, args, {cwd, timeout})` with executable names and argument arrays. For Git, validate the checkout root with `rev-parse --show-toplevel`, then parse `status --porcelain=v2 --branch --no-renames --untracked-files=all -z` and load file diffs on demand. For SVN, validate the working-copy root and revision with `svn info --xml`, parse `svn status --xml --ignore-externals`, and load `svn diff --internal-diff` for the selected path.
 - Enumerate local and remote-tracking refs with `git for-each-ref`, marking the current branch and omitting symbolic aliases. Validate the Git root again before switching. Compare the target tree against the index and reject paths at, under, or above a registered nested checkout. Use `git switch --no-guess --no-overwrite-ignore --no-recurse-submodules`, adding `--track=direct` for the chosen remote ref. Let Git handle dirty worktrees and branches checked out in another worktree.
+- For Git updates, fetch the configured upstream ref, resolve its commit, and use `git merge --ff-only --no-autostash --no-overwrite-ignore` with submodule recursion disabled. Reject updates that touch a nested checkout. For SVN, use `svn update --accept postpone --ignore-externals --non-interactive` and reread status to identify conflicts. Skip an SVN entry that contains a nested TMR checkout.
 - Use `cx.spawn` for I/O, per-view state for selection and in-flight work, and `cx.timer` with `focused()` and `window()` to gate refreshes. Use `checking()` to keep Herdr's initial render check free of subprocess calls.
 
 ## Watch out
@@ -45,3 +48,4 @@ Open a TMR tab in Herdr to see the Git and SVN checkouts that make up a workspac
 - A disposable fixture shows a clean Git checkout, a changed Git checkout, an independent nested checkout and an SVN working copy, with the outer shell excluded. Changing a file and pressing **Refresh** updates the count and diff.
 - Switching to a local branch and tracking an already-fetched remote branch update the selected checkout's branch and refresh the tab.
 - A switch blocked by conflicting staged or unstaged changes, an occupied worktree, or a nested checkout shows an error and preserves the existing files.
+- **Update** fast-forwards a Git checkout or updates an SVN working copy. **Update all** continues past a failed checkout and reports the results independently.
