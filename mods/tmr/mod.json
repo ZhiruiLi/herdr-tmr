@@ -1,0 +1,15 @@
+{
+  "place": "none",
+  "title": "TMR",
+  "palette": [
+    {
+      "title": "TMR",
+      "command": "tab.new",
+      "args": {
+        "name": "TMR",
+        "mod": "tmr"
+      },
+      "words": "ugit git svn status branches 多仓"
+    }
+  ]
+}

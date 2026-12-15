@@ -1,0 +1,47 @@
+# TMR
+
+Open a TMR tab in Herdr to see the Git and SVN checkouts that make up a workspace. Pick a repository to see its local changes, pick a file to read its diff, or open **Branches…** to switch the selected Git checkout.
+
+![TMR](preview.png)
+
+## What you see
+
+- A 43 px header with **TMR**, the full path to the manifest, the number of changed repositories out of the total, and **Refresh**. Use a 13 px interface and an 11 px secondary label.
+- A scrollable, 226 px repository column in manifest order. Each row shows the repository name and changed-file count, with its manifest-relative path and Git branch or SVN root revision below in 11 px text. Git shows nonzero ahead and behind counts against the locally known upstream. Errors get a red label. Use the theme's selected background for the selected repository.
+- A 320 px file column with the selected repository's path, version and, for Git, **Branches…**. Each changed file gets a 26 px row with a compact status code and its relative path. A clean checkout says **No local changes**.
+- The rest of the tab shows a scrollable diff in a 12 px monospace font with 21 px rows. Use the theme's green and red for added and removed lines and its accent for hunk headers. The branch picker replaces this area when open. It has a search field and **Close** at the top, a scrollable list of 28 px rows, and the selected target and switch button at the bottom. The current branch is marked **Current**. Other rows are marked **Local** or **Remote-tracking**.
+- Use the active Herdr theme's background, foreground, muted text, border, hover and selected colors. Flexible diff and branch panes fill the available width. There are no agent-status indicators.
+
+## How it behaves
+
+- Open **TMR** from the command palette in the desired space. The header shows the manifest that was found. A missing manifest, invalid manifest or failed checkout gets a message. One failed checkout leaves the others usable.
+- Start scanning on open. Schedule the next scan 30 seconds after the last one finishes and run it while the tab is selected and the window is focused and visible. **Refresh** starts a scan immediately. On first load pick the first changed repository, or the first repository if all are clean.
+- Clicking a repository selects it and clears the previous file selection. Clicking a file opens its diff. Show Git's staged and working-tree diffs separately. Show untracked text as additions and give binary or unreadable files a text fallback. Hover highlights selectable rows and buttons.
+- **Branches…** focuses the filter. Match names case-insensitively. Clicking a branch selects the target, then **Switch** applies a local branch or **Track and switch** creates and selects a local branch from an already-fetched remote-tracking branch. The current branch is informational. Close the picker following success. On failure keep it open and show Git's error. Refresh the status after either outcome.
+- Disable another switch or refresh while a switch runs. Switching a parent checkout must reject changes to a nested TMR checkout. SVN continues to show status and diffs.
+
+## Built from
+
+- Create `mods/tmr/mod.json` with `place: "none"`, title `TMR`, and a palette entry that calls `tab.new` with `{ "name": "TMR", "mod": "tmr" }`. A standard Herdr layout can host the pane. The build needs no extra layout, keybindings or custom art.
+- Default-export a native GPUI `View` from `main.js`. Use `gpui-kit` and `gpui-base` flex elements, scrollbars, virtual diff rows, and `InputState`/`Input` for the branch filter. Use `theme()` for colors and `settings()` for the preview font.
+- Use `props().pane`, `panes()` and `spaces()` to resolve the owning space and tab. Use an explicit `props().cwd` when supplied, then the space's folder, then `focused().cwd` if it belongs to that same space. Use `readTextFile` to search upward for the nearest `tmr.yml` and to preview untracked text.
+- Parse YAML's `projects` list for `name`, `path` and `repoType` (default Git). Resolve paths relative to the manifest, skip an entry pointing to the manifest directory, reject absolute paths, traversal and duplicate checkout paths. Include separately declared project roots and nested checkouts. Bundle YAML and XML parsers that can run without Node, and include their licenses.
+- Use Herdr's `exec(program, args, {cwd, timeout})` with executable names and argument arrays. For Git, validate the checkout root with `rev-parse --show-toplevel`, then parse `status --porcelain=v2 --branch --no-renames --untracked-files=all -z` and load file diffs on demand. For SVN, validate the working-copy root and revision with `svn info --xml`, parse `svn status --xml --ignore-externals`, and load `svn diff --internal-diff` for the selected path.
+- Enumerate local and remote-tracking refs with `git for-each-ref`, marking the current branch and omitting symbolic aliases. Validate the Git root again before switching. Compare the target tree against the index and reject paths at, under, or above a registered nested checkout. Use `git switch --no-guess --no-overwrite-ignore --no-recurse-submodules`, adding `--track=direct` for the chosen remote ref. Let Git handle dirty worktrees and branches checked out in another worktree.
+- Use `cx.spawn` for I/O, per-view state for selection and in-flight work, and `cx.timer` with `focused()` and `window()` to gate refreshes. Use `checking()` to keep Herdr's initial render check free of subprocess calls.
+
+## Watch out
+
+- The shipped build targets a local Windows workspace with Git and, for SVN entries, SVN available on Herdr's PATH. Compare normalized Windows paths case-insensitively. Git and SVN can discover an enclosing checkout, so a successful command alone does not prove that a manifest entry is its own repository.
+- A Space's folder determines the workspace scope. Do not use the working directory of a terminal from another Space. TMR paths are relative to the manifest, regardless of which repository happens to contain the starting folder.
+- Keep scans read-only and bounded to three repositories in parallel. Git's NUL-delimited output and SVN XML preserve spaces and punctuation in paths. Keep staged and unstaged Git diff requests distinct. Ignore SVN externals when reading the working copy.
+- Branch discovery uses refs already available locally. Require an explicit switch button. Pass target paths and refs as arguments, keep Git's refusal on conflicts, and leave nested checkouts outside any update from their parent.
+- Cap the rendered file list at 1,000 rows and the filtered branch list at 200 rows. Show the corresponding limit message. Truncate diff previews after 400,000 characters. Keep async results tied to the selection that requested them.
+- Validate both the initial render and the live window. The Herdr check skips live data, later layouts and pointer interactions.
+
+## Done when
+
+- The mod passes Herdr's check and the **TMR** palette entry opens a tab showing the expected manifest path.
+- A disposable fixture shows a clean Git checkout, a changed Git checkout, an independent nested checkout and an SVN working copy, with the outer shell excluded. Changing a file and pressing **Refresh** updates the count and diff.
+- Switching to a local branch and tracking an already-fetched remote branch update the selected checkout's branch and refresh the tab.
+- A switch blocked by conflicting staged or unstaged changes, an occupied worktree, or a nested checkout shows an error and preserves the existing files.

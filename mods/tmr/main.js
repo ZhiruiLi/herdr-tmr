@@ -1,22 +1,23 @@
 import { View, div } from "gpui-kit";
-import { h_flex, v_flex, Scrollbar, v_virtual_list } from "gpui-base";
+import { h_flex, v_flex, Input, InputState, Scrollbar, v_virtual_list } from "gpui-base";
 import { checking, exec, focused, panes, props, readTextFile, settings, spaces, theme, window } from "herdr";
-import { fileDiff, findManifest, repoStatus } from "./scan.js";
+import { fileDiff, findManifest, gitBranches, repoStatus, switchGitBranch } from "./scan.js";
 
 const REFRESH_INTERVAL = 30000;
 const STATUS_WORKERS = 3;
 const FILE_LIMIT = 1000;
+const BRANCH_LIMIT = 200;
 const PREVIEW_LIMIT = 400000;
-const EXACT_MOD_NAME = "tmr-changes";
 
 function errorMessage(error) {
   return error?.message || String(error);
 }
 
-function action(id, label, t, onClick) {
+function action(id, label, t, onClick, enabled = true) {
   return div().id(id).flex_none().px(9).py(4).rounded(5).text_size(12)
-    .bg(t.raised).text_color(t.foreground).hover(el => el.bg(t.hover))
-    .cursor_pointer().on_click(onClick).child(label);
+    .bg(t.raised).text_color(enabled ? t.foreground : t.dim)
+    .when(enabled, el => el.hover(style => style.bg(t.hover)).cursor_pointer().on_click(onClick))
+    .child(label);
 }
 
 function scroll(id, content) {
@@ -36,14 +37,16 @@ function previewLines(text) {
   return lines;
 }
 
-export default class TmrChanges extends View {
+export default class Tmr extends View {
   init(_props, cx) {
     this.results = [];
     this.nextRefresh = 0;
     if (checking()) return;
-    const active = spaces().find(space => space.active);
-    this.spaceId = active?.id;
-    this.tabId = focused()?.tab ?? active?.tabs.find(tab => tab.active)?.id;
+    const paneId = props()?.pane;
+    const pane = paneId && panes().find(pane => pane.pane === paneId);
+    const space = spaces().find(space => pane ? space.tabs.some(tab => tab.id === pane.tab) : space.active);
+    this.spaceId = space?.id;
+    this.tabId = pane?.tab ?? space?.tabs.find(tab => tab.active)?.id;
     this.refresh(cx);
     cx.timer.every(2000, cx => {
       if (window()?.active === false || window()?.visible === false || !this.visible()) return;
@@ -53,15 +56,14 @@ export default class TmrChanges extends View {
 
   visible() {
     const here = focused();
-    const paneId = props()?.pane;
-    const pane = paneId && panes().find(pane => pane.pane === paneId && pane.mod === EXACT_MOD_NAME);
-    return here?.space === this.spaceId && here?.tab === (pane?.tab ?? this.tabId);
+    return here?.space === this.spaceId && here?.tab === this.tabId;
   }
 
   refresh(cx) {
-    if (this.loading) return;
+    if (this.loading || this.switching) return;
     const space = spaces().find(space => space.id === this.spaceId);
-    const start = props()?.cwd || space?.folder || focused()?.cwd;
+    const here = focused();
+    const start = props()?.cwd || space?.folder || (here?.space === this.spaceId ? here?.cwd : null);
     this.nextRefresh = Date.now() + REFRESH_INTERVAL;
     if (!start) {
       this.note = "Open a Herdr workspace with a local folder.";
@@ -69,7 +71,7 @@ export default class TmrChanges extends View {
       return;
     }
     if (space?.machine || start.startsWith("/")) {
-      this.note = "Open a local Windows workspace for TMR Changes.";
+      this.note = "Open a local Windows workspace for TMR.";
       cx.notify();
       return;
     }
@@ -83,6 +85,7 @@ export default class TmrChanges extends View {
         if (!manifest) {
           this.results = [];
           this.manifestPath = "";
+          this.selectRepo(null);
           this.note = "No tmr.yml found above " + start;
           return;
         }
@@ -133,10 +136,87 @@ export default class TmrChanges extends View {
   }
 
   selectRepo(root) {
+    if (this.switching) return;
     this.repoRoot = root;
     this.selectedFile = null;
     this.preview = null;
     this.previewJob = null;
+    this.branchPicker = null;
+  }
+
+  openBranches(repo, cx) {
+    if (this.switching) return;
+    const input = InputState.new({ placeholder: "Filter branches…" });
+    const picker = { input, query: "", branches: null };
+    this.branchPicker = picker;
+    input.on("change", (_event, cx) => {
+      if (this.branchPicker !== picker) return;
+      picker.query = input.value().toLowerCase().trim();
+      cx.notify();
+    });
+    cx.notify();
+    cx.timer.after(30, () => {
+      if (this.branchPicker === picker) input.focus();
+    });
+    cx.spawn(async cx => {
+      try {
+        picker.branches = await gitBranches(exec, repo);
+      } catch (error) {
+        picker.loadError = errorMessage(error);
+      }
+      if (this.branchPicker === picker) cx.notify();
+    });
+  }
+
+  switchBranch(repo, picker, cx) {
+    const branch = picker.target;
+    if (this.branchPicker !== picker || !branch || branch.current || this.switching || this.loading || repo.error) return;
+    this.switching = true;
+    picker.switchError = "";
+    cx.notify();
+    cx.spawn(async cx => {
+      try {
+        await switchGitBranch(exec, repo, branch, this.results);
+      } catch (error) {
+        picker.switchError = errorMessage(error);
+      } finally {
+        this.switching = false;
+        if (!picker.switchError) this.selectRepo(repo.root);
+        this.refresh(cx);
+      }
+    });
+  }
+
+  renderBranchPicker(repo, t) {
+    const picker = this.branchPicker;
+    const matches = picker.branches?.filter(branch => branch.name.toLowerCase().includes(picker.query));
+    const list = matches?.length
+      ? v_flex().p(5).children(matches.slice(0, BRANCH_LIMIT).map(branch =>
+        h_flex().id("branch/" + branch.ref).flex_none().h(28).px(8).gap(12).items_center().rounded(5)
+          .when(picker.target?.ref === branch.ref, row => row.bg(t.selected))
+          .when(!this.switching && !branch.current, row => row.hover(style => style.bg(t.hover)).cursor_pointer()
+            .on_click((_event, cx) => { picker.target = branch; picker.switchError = ""; cx.notify(); }))
+          .child(div().flex_1().min_w(0).truncate().child(branch.name))
+          .child(div().text_size(11).text_color(branch.current ? t.accent : t.muted)
+            .child(branch.current ? "Current" : branch.remote ? "Remote-tracking" : "Local"))))
+      : message(picker.loadError || (matches ? "No matching branches." : "Reading branches…"), t);
+    const enabled = Boolean(picker.target && !this.switching && !this.loading && !repo.error);
+    return v_flex().size_full().min_h(0).min_w(0)
+      .child(h_flex().flex_none().px(10).py(7).gap(8).items_center().border_b(1).border_color(t.border)
+        .child(div().flex_1().h(32).min_w(0).px(8).rounded(5).border_1().border_color(t.input)
+          .child(Input.new(picker.input).h_full().text_size(12).text_color(t.foreground)))
+        .child(action("close-branches", "Close", t, (_event, cx) => {
+          this.branchPicker = null;
+          cx.notify();
+        }, !this.switching)))
+      .child(div().flex_1().min_h(0).child(scroll("tmr-branches", list)))
+      .when(matches?.length > BRANCH_LIMIT, el => el.child(message("Filter the list to find more branches.", t)))
+      .when(Boolean(picker.switchError), el => el.child(div().px(10).py(6).text_size(12).text_color(t.ansi1)
+        .children(picker.switchError.split(/\r?\n/).map(line => div().child(line)))))
+      .child(h_flex().flex_none().px(10).py(7).gap(8).items_center().border_t(1).border_color(t.border)
+        .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(picker.target?.name ?? "Select a branch"))
+        .child(action("switch-branch", this.switching ? "Switching…" : picker.target?.remote ? "Track and switch" : "Switch",
+          t, (_event, cx) => this.switchBranch(repo, picker, cx), enabled)));
   }
 
   selectFile(repo, file, cx) {
@@ -184,12 +264,19 @@ export default class TmrChanges extends View {
         h_flex().id("file/" + file.path).w_full().h(26).flex_none().items_center().px(8).gap(7)
           .when(this.selectedFile === file.path, row => row.bg(t.selected))
           .hover(row => row.bg(t.hover)).cursor_pointer()
-          .on_click((_event, cx) => this.selectFile(repo, file, cx))
+          .on_click((_event, cx) => {
+            if (this.switching) return;
+            this.branchPicker = null;
+            this.selectFile(repo, file, cx);
+          })
           .child(div().flex_none().w(23).text_size(11).text_color(t.accent).child(file.code))
           .child(div().min_w(0).flex_1().truncate().child(file.path))));
     return v_flex().size_full().min_h(0)
       .child(v_flex().flex_none().px(10).py(7).gap(2).border_b(1).border_color(t.border)
-        .child(div().truncate().font_semibold().child(repo.label))
+        .child(h_flex().gap(8).items_center()
+          .child(div().flex_1().min_w(0).truncate().font_semibold().child(repo.label))
+          .when(repo.kind === "git" && !repo.error && Boolean(repo.revision), el => el.child(
+            action("open-branches", "Branches…", t, (_event, cx) => this.openBranches(repo, cx), !this.switching))))
         .child(div().truncate().text_color(t.muted).text_size(11)
           .child([repo.kind.toUpperCase(), repo.revision, repo.tracking].filter(Boolean).join(" · "))))
       .child(div().flex_1().min_h(0).relative()
@@ -221,20 +308,22 @@ export default class TmrChanges extends View {
     const t = theme();
     const repo = this.results.find(repo => repo.root === this.repoRoot);
     const changed = this.results.filter(repo => repo.files?.length).length;
-    return v_flex().id("tmr-changes").size_full().min_h(0).min_w(0).overflow_hidden()
+    return v_flex().id("tmr").size_full().min_h(0).min_w(0).overflow_hidden()
       .bg(t.background).text_color(t.foreground).text_size(13)
       .child(h_flex().flex_none().h(43).px(10).gap(12).items_center().border_b(1).border_color(t.border)
-        .child(div().flex_none().font_semibold().child("TMR Changes"))
+        .child(div().flex_none().font_semibold().child("TMR"))
         .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.muted).child(this.manifestPath ?? ""))
         .when(this.results.length > 0, el => el.child(div().flex_none().text_size(11).text_color(t.muted)
           .child(changed + " changed / " + this.results.length + " repos")))
-        .child(action("tmr-refresh", this.loading ? "Refreshing…" : "Refresh", t, (_event, cx) => this.refresh(cx))))
+        .child(action("tmr-refresh", this.loading ? "Refreshing…" : "Refresh", t,
+          (_event, cx) => this.refresh(cx), !this.loading && !this.switching)))
       .child(h_flex().flex_1().min_h(0).min_w(0)
         .child(div().w(226).flex_none().h_full().min_h(0).border_r(1).border_color(t.border)
           .child(scroll("tmr-repositories", this.renderRepositoryList(t))))
         .when(Boolean(repo), el => el
           .child(div().w(320).flex_none().h_full().min_h(0).border_r(1).border_color(t.border)
             .child(this.renderFiles(repo, t)))
-          .child(div().flex_1().h_full().min_w(0).min_h(0).child(this.renderPreview(t)))));
+          .child(div().flex_1().h_full().min_w(0).min_h(0)
+            .child(this.branchPicker ? this.renderBranchPicker(repo, t) : this.renderPreview(t)))));
   }
 }

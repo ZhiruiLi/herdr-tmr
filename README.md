@@ -1,18 +1,22 @@
-# TMR Changes for Herdr Desktop
+# TMR for Herdr Desktop
 
-View the local Git and SVN changes for a UGIT TMR workspace in one Herdr tab.
+Inspect repository status and switch Git branches across a UGIT TMR workspace in one Herdr tab.
 
 The mod finds the nearest ancestor `tmr.yml` from the active Herdr space's folder and lists the entries in `projects`. Each path is resolved from the directory containing the manifest. The Git repository that holds the manifest is excluded. A project root declared in the manifest and an independently checked-out repository nested under that root are shown separately.
 
 Select a repository to see its changed files, then select a file to see its diff. The list shows Git branches and ahead/behind counts against the locally known upstream, SVN working-copy root revisions, and per-repository errors. Git previews show staged and working-tree changes separately. Use **Refresh** for an immediate scan. The visible tab also refreshes while the Herdr window is focused.
 
-The mod uses read-only Git and SVN commands against the local checkouts. The TMR manifest is its only UGIT input.
+## Switch a branch
+
+Select a Git repository, click **Branches…**, and filter by branch name. Choose a local branch and click **Switch**. For an already-fetched remote-tracking branch, **Track and switch** creates its local tracking branch. If that local branch already exists, select it in the list.
+
+Switching applies to the selected Git checkout. Git preserves compatible local changes and reports conflicts or branches checked out in another worktree. The mod also checks whether the target would change paths belonging to a nested TMR checkout. The status view refreshes after each switch attempt. Remote-tracking branches reflect the last fetch.
 
 ## Requirements
 
 - Herdr Desktop with the Desktop mod API. Verified on version 0.1.21 for Windows.
 - A local Windows Herdr space inside a TMR workspace.
-- `git` on the path visible to Herdr for Git checkouts. Install `svn` as well for SVN checkouts.
+- `git` on the path visible to Herdr for Git checkouts. Branch switching uses `git switch`. Install `svn` as well for SVN checkouts.
 
 ## Install
 
@@ -24,12 +28,14 @@ $herdrHome = if ($env:HERDR_APP_HOME) {
 } else {
     Join-Path $env:USERPROFILE '.config\herdr-app'
 }
-$destination = Join-Path $herdrHome 'mods\tmr-changes'
+$destination = Join-Path $herdrHome 'mods\tmr'
 New-Item -ItemType Directory -Path $destination -Force | Out-Null
-Copy-Item -Path '.\mods\tmr-changes\*' -Destination $destination -Recurse -Force
+Copy-Item -Path '.\mods\tmr\*' -Destination $destination -Recurse -Force
 ```
 
-Open a Herdr space in the workspace. Press **Ctrl+Shift+P**, search for **TMR Changes**, and select it. Use the same copy command to update the mod after pulling.
+Open a Herdr space in the workspace. Press **Ctrl+Shift+P**, search for **TMR**, and select it. Use the same copy command to update the mod after pulling.
+
+If upgrading from **TMR Changes**, reopen its tabs through **TMR**, update any custom layout references to use `tmr`, and move the old `mods/tmr-changes` folder out of the mods directory.
 
 You can validate the installation with `herdr-app check $destination`. If `herdr-app` is not on your path, run `herdr-app.exe` from its installation folder.
 
@@ -52,6 +58,8 @@ projects:
 
 The repository count includes clean checkouts. The file list displays at most 1,000 changed paths per repository. Large previews may be truncated.
 
+See [RECIPE.md](RECIPE.md) for the build brief and a preview of the mod.
+
 ## License
 
-This mod is distributed under the [MIT License](LICENSE). The bundled YAML parser, [js-yaml](https://github.com/nodeca/js-yaml) 5.6.0, uses the [MIT License](mods/tmr-changes/vendor/yaml.js-LICENSE). The bundled XML parser, [@rgrove/parse-xml](https://github.com/rgrove/parse-xml) 5.2.0, uses the [ISC License](mods/tmr-changes/vendor/xml.js-LICENSE).
+This mod is distributed under the [MIT License](LICENSE). The bundled YAML parser, [js-yaml](https://github.com/nodeca/js-yaml) 5.6.0, uses the [MIT License](mods/tmr/vendor/yaml.js-LICENSE). The bundled XML parser, [@rgrove/parse-xml](https://github.com/rgrove/parse-xml) 5.2.0, uses the [ISC License](mods/tmr/vendor/xml.js-LICENSE).

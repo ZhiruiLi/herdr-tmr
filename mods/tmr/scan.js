@@ -1,7 +1,10 @@
 import { load, CORE_SCHEMA } from "./vendor/yaml.js";
 import { parseXml } from "./vendor/xml.js";
 
-const GIT = ["--no-optional-locks", "--literal-pathspecs", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false"];
+const GIT = ["--literal-pathspecs", "-c", "core.fsmonitor=false"];
+const GIT_READ = ["--no-optional-locks", ...GIT, "-c", "diff.autoRefreshIndex=false"];
+const LOCAL_REF = "refs/heads/";
+const REMOTE_REF = "refs/remotes/";
 const SVN = ["--non-interactive"];
 const SVN_CODES = {
   added: "A", conflicted: "C", deleted: "D", incomplete: "!", missing: "!",
@@ -77,6 +80,57 @@ async function command(exec, repo, program, args, timeout = 20000) {
   return result.stdout;
 }
 
+async function assertGitRoot(exec, repo) {
+  if (repo.kind !== "git") throw new Error("Branch switching requires a Git checkout");
+  const root = await command(exec, repo, "git", [...GIT_READ, "rev-parse", "--show-toplevel"]);
+  if (pathKey(root.trimEnd()) !== pathKey(repo.root)) throw new Error("This directory has no independent Git checkout");
+}
+
+export async function gitBranches(exec, repo) {
+  await assertGitRoot(exec, repo);
+  const output = await command(exec, repo, "git", [
+    ...GIT_READ, "for-each-ref", "--sort=refname", "--format=%(refname)%00%(symref)%00%(HEAD)", LOCAL_REF, REMOTE_REF
+  ]);
+  const branches = [];
+  for (const record of output.split(/\r?\n/)) {
+    const [ref, symbolic, head] = record.split("\0");
+    if (!ref || symbolic) continue;
+    const remote = ref.startsWith(REMOTE_REF);
+    if (!remote && !ref.startsWith(LOCAL_REF)) continue;
+    branches.push({ ref, remote, name: ref.slice(remote ? REMOTE_REF.length : LOCAL_REF.length), current: head === "*" });
+  }
+  return branches;
+}
+
+export async function switchGitBranch(exec, repo, branch, repos) {
+  await assertGitRoot(exec, repo);
+  const ref = branch.ref;
+  const remote = ref.startsWith(REMOTE_REF);
+  if (!remote && !ref.startsWith(LOCAL_REF)) throw new Error("Select a local or remote-tracking branch");
+  const name = ref.slice(LOCAL_REF.length);
+  if (!remote && name === "-") throw new Error("Git reserves '-' for the previous branch");
+
+  const prefix = pathKey(repo.root) + "/";
+  const children = repos.map(child => pathKey(child.root)).filter(root => root.startsWith(prefix));
+  if (children.length) {
+    // Compare against the index: a difference at or under another checkout can rewrite its files.
+    const changed = await command(exec, repo, "git", [
+      ...GIT_READ, "diff", "--cached", "--name-only", "-z", "--no-renames",
+      "--no-ext-diff", "--ignore-submodules=none", ref, "--"
+    ]);
+    if (changed && !changed.endsWith("\0")) throw new Error("Incomplete Git diff output");
+    const touched = changed.split("\0").filter(Boolean).map(path => pathKey(joinPath(repo.root, path)));
+    const affected = children.find(child => touched.some(path =>
+      path === child || path.startsWith(child + "/") || child.startsWith(path + "/")));
+    if (affected) throw new Error("This branch would change files in a nested TMR checkout: " + affected.slice(prefix.length));
+  }
+
+  await command(exec, repo, "git", [
+    ...GIT, "switch", "--no-guess", "--no-overwrite-ignore", "--no-recurse-submodules",
+    ...(remote ? ["--track=direct", "--", ref] : ["--", name])
+  ], 600000);
+}
+
 export function parseGitStatus(text) {
   const files = [];
   const branch = {};
@@ -136,9 +190,8 @@ export function parseSvnStatus(text) {
 
 export async function repoStatus(exec, repo) {
   if (repo.kind === "git") {
-    const root = await command(exec, repo, "git", [...GIT, "rev-parse", "--show-toplevel"]);
-    if (pathKey(root.trimEnd()) !== pathKey(repo.root)) throw new Error("This directory has no independent Git checkout");
-    const text = await command(exec, repo, "git", [...GIT, "status", "--porcelain=v2", "--branch", "--no-renames", "--untracked-files=all", "-z"]);
+    await assertGitRoot(exec, repo);
+    const text = await command(exec, repo, "git", [...GIT_READ, "status", "--porcelain=v2", "--branch", "--no-renames", "--untracked-files=all", "-z"]);
     if (!text.endsWith("\0")) throw new Error("Incomplete Git status output");
     return parseGitStatus(text);
   }
@@ -167,7 +220,7 @@ export async function fileDiff(exec, read, repo, file) {
   if (repo.kind === "svn") {
     return command(exec, repo, "svn", ["diff", "--internal-diff", "--depth", "empty", ...SVN, "--", file.path]);
   }
-  const args = [...GIT, "diff", "--no-ext-diff", "--no-textconv", "--no-color"];
+  const args = [...GIT_READ, "diff", "--no-ext-diff", "--no-textconv", "--no-color"];
   const sections = await Promise.all([
     file.code[0] !== "." ? command(exec, repo, "git", [...args, "--cached", "--", file.path]) : "",
     file.code[1] !== "." ? command(exec, repo, "git", [...args, "--", file.path]) : ""
