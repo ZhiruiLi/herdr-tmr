@@ -55,6 +55,14 @@ export async function findManifest(start, read) {
   return null;
 }
 
+function manifestBranch(revision) {
+  if (typeof revision !== "string") return null;
+  const ref = revision.trim();
+  if (ref.startsWith(LOCAL_REF)) return ref.slice(LOCAL_REF.length) || null;
+  if (!ref || ref === "HEAD" || ref.startsWith("refs/") || /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(ref)) return null;
+  return ref;
+}
+
 export function readProjects(directory, text) {
   const manifest = load(text, { schema: CORE_SCHEMA });
   if (!Array.isArray(manifest?.projects)) throw new Error("tmr.yml must contain a projects list");
@@ -76,9 +84,10 @@ export function readProjects(directory, text) {
     const key = pathKey(root);
     if (roots.has(key)) throw new Error("Multiple TMR entries point to " + label);
     roots.add(key);
+    const kind = String(project.repoType ?? "git").toLowerCase();
     repos.push({
-      root, label, name: typeof project.name === "string" ? project.name : label,
-      kind: String(project.repoType ?? "git").toLowerCase()
+      root, label, kind, name: typeof project.name === "string" ? project.name : label,
+      expectedBranch: kind === "git" ? manifestBranch(project.revision) : null
     });
   }
   return repos;
@@ -231,9 +240,10 @@ export function parseGitStatus(text) {
     }
   }
 
-  const revision = branch.head === "(detached)" ? (branch.oid?.slice(0, 8) || "Detached HEAD") : branch.head;
+  const detached = branch.head === "(detached)";
+  const revision = detached ? (branch.oid?.slice(0, 8) || "Detached HEAD") : branch.head;
   const tracking = branch.ab?.split(" ").filter(count => count.slice(1) !== "0").join(" ");
-  return { revision, tracking, files };
+  return { revision, branchName: detached ? null : branch.head, tracking, files };
 }
 
 function firstElement(node, name) {

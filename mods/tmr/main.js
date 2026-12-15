@@ -41,6 +41,23 @@ function message(text, t) {
   return div().p(12).text_size(12).text_color(t.muted).child(text);
 }
 
+function revisionLabel(repo, t) {
+  const mismatch = Boolean(repo.branchName && repo.expectedBranch && repo.branchName !== repo.expectedBranch);
+  return div().min_w(0).truncate().text_color(mismatch ? t.accent : t.muted)
+    .when(mismatch, el => el.font_semibold())
+    .child(repo.revision);
+}
+
+function repositoryVersion(repo, t) {
+  return h_flex().min_w(0).gap(5).items_center().text_size(11).text_color(t.dim)
+    .child(div().flex_none().child(repo.kind.toUpperCase()))
+    .when(Boolean(repo.revision), el => el
+      .child(div().flex_none().child("·"))
+      .child(revisionLabel(repo, t).when(Boolean(repo.expectedBranch), label =>
+        label.tooltip(repo.revision + "\nTMR branch: " + repo.expectedBranch))))
+    .when(Boolean(repo.tracking), el => el.child(div().flex_none().child("· " + repo.tracking)));
+}
+
 function previewLines(text) {
   if (!text) return ["No text diff available."];
   const lines = text.slice(0, PREVIEW_LIMIT).replace(/\r\n/g, "\n").replace(/\t/g, "    ").split("\n");
@@ -182,7 +199,7 @@ export default class Tmr extends View {
             try {
               Object.assign(repo, await repoStatus(exec, repo), { error: "" });
             } catch (error) {
-              Object.assign(repo, { error: errorMessage(error), revision: "", tracking: "", files: [] });
+              Object.assign(repo, { error: errorMessage(error), revision: "", branchName: null, tracking: "", files: [] });
             }
             repo.pending = false;
             if (this.scanJob === job) cx.notify();
@@ -432,7 +449,7 @@ export default class Tmr extends View {
             .child(div().flex_1().min_w(0).truncate().font_medium().child(repo.name))
             .child(div().flex_none().text_size(11).text_color(repo.error ? t.ansi1 : count ? t.accent : t.muted).child(state)))
           .child(div().text_size(11).text_color(t.muted).truncate().child(repo.label))
-          .child(div().text_size(11).text_color(t.dim).truncate().child([repo.kind.toUpperCase(), repo.revision, repo.tracking].filter(Boolean).join(" · ")));
+          .child(repositoryVersion(repo, t));
       }));
   }
 
@@ -475,6 +492,7 @@ export default class Tmr extends View {
             ? this.renderFileRow(repo, file, t)
             : h_flex().h(FILE_ROW_HEIGHT).px(8).gap(6).items_center().bg(t.raised)
               .child(div().flex_1().min_w(0).truncate().font_medium().child(repo.label))
+              .when(Boolean(repo.branchName), el => el.child(revisionLabel(repo, t).text_size(11).max_w("55%")))
               .child(div().flex_none().text_size(11).text_color(t.muted).child(String(repo.files.length)))))
           .size_full().on_item_click((key, cx) => {
             const row = rows.find(row => row.key === key);
@@ -500,8 +518,7 @@ export default class Tmr extends View {
           .when(repo.kind === "git" || repo.kind === "svn", el => el.child(
             action("update-repository", "Update", t, (_event, cx) => this.updateRepos(repo.root, cx),
               !this.busy && !this.loading))))
-        .child(div().truncate().text_color(t.muted).text_size(11)
-          .child([repo.kind.toUpperCase(), repo.revision, repo.tracking].filter(Boolean).join(" · "))))
+        .child(repositoryVersion(repo, t)))
       .child(div().flex_1().min_h(0).relative()
         .child(scroll("tmr-files/" + repo.root, list)))
       .when(files.length > FILE_LIMIT, el => el.child(message("Showing the first " + FILE_LIMIT + " of " + files.length + " changed files.", t)));

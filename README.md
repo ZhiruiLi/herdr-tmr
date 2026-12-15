@@ -12,6 +12,8 @@ Select **All changes** at the top of the sidebar to see the changed files in the
 
 ## Switch a branch
 
+TMR compares the current Git branch with the corresponding project's `revision` in `tmr.yml`. A matching branch uses the normal text color. A different branch uses the Herdr theme's accent color in the repository list, the single-repository header, and the **All changes** group headings. Hover over the version line in the repository list or single-repository header to see the configured branch. For example, `revision: release/main` and `revision: refs/heads/release/main` both refer to the local branch `release/main`.
+
 Select a Git repository, click **Branches…**, and filter by branch name. Choose a local branch and click **Switch**. For an already-fetched remote-tracking branch, **Track and switch** creates its local tracking branch. If that local branch already exists, select it in the list.
 
 Switching applies to the selected Git checkout. Git preserves compatible local changes and reports conflicts or branches checked out in another worktree. The mod also checks whether the target would change paths belonging to a nested TMR checkout. The status view refreshes after each switch attempt. Remote-tracking branches reflect the last fetch.
