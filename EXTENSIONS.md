@@ -38,6 +38,10 @@ Opens a TMR file in a Neovim pane of the tab.
 
 It depends on Neovim only. It does not use herdr-nvim or its launcher.
 
+## tmr-files
+
+Herdr's Files mod, cloned and patched by `Install-Files.ps1`, so that the Files panel opens files through `tmr-nvim`. It is the same caller as TMR: a left click on a file sends the same `open` request with the focused tab and the file's absolute path, and a right click keeps Herdr's read-only preview. It finds the extension the same way, by reading `mods/tmr-nvim/mod.json`, and previews files when the extension is missing. Because it is generated from the shipped mod, the repository holds the patch script and not the copy.
+
 ## Without an extension
 
 **Open file** shows TMR's own viewer: a dialog with a read-only code view of the file on disk, with line numbers and syntax colors. It reports binary files and files that are gone. It has no editing and no diff; the diff is already in TMR.

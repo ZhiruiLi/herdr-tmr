@@ -61,6 +61,16 @@ The header of a changed file's diff shows **Open in nvim** or **Open file**, dep
 
 `nvim` defaults to `nvim` on the PATH visible to Herdr. `widen` is how far a new pane's left border moves; `0` leaves the split as it is. See [EXTENSIONS.md](EXTENSIONS.md) for the contract TMR and its extensions follow.
 
+## Open a file from the Files panel
+
+`Install-Files.ps1` puts a copy of Herdr's Files mod in the layout's Files slot that opens files in Neovim through `tmr-nvim`. With `tmr-nvim` installed, a left click on a file opens it in the tab's Neovim pane, a right click shows Herdr's read-only preview, and the preview's header has **Open in nvim**. Without `tmr-nvim` a left click previews the file, as Herdr ships it.
+
+```powershell
+.\Install-Files.ps1
+```
+
+The script clones the shipped `files` mod as `tmr-files`, patches it, checks it, and points the active custom layout's Files block at it. When it finds herdr-nvim's floating block in the layout it removes that too, so herdr-nvim can be taken out afterwards: move `mods/herdr-nvim` and `mods/herdr-nvim-header` out of the mods folder and drop its key bindings. Run the script again after a Herdr update to regenerate the copy.
+
 ## Requirements
 
 - Herdr Desktop with the Desktop mod API. Verified on version 0.1.21 for Windows.

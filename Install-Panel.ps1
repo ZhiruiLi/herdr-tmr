@@ -18,12 +18,22 @@ function Invoke-Herdr {
     if ($LASTEXITCODE -ne 0) { throw "Herdr command failed ($LASTEXITCODE) $args" }
 }
 
-if (!$Layout) { $Layout = (Invoke-Herdr status | ConvertFrom-Json).layout }
+# The shown layout's name, as Herdr stores it in shared.json.
+if (!$Layout) {
+    $sharedPath = Join-Path $herdrHome 'shared.json'
+    $Layout = if (Test-Path -LiteralPath $sharedPath) { (Get-Content -LiteralPath $sharedPath -Raw | ConvertFrom-Json -AsHashtable)['layout'] } else { $null }
+}
+if (!$Layout) { throw 'Pass -Layout <name> with the custom layout that has the TMR panel.' }
 if ($Layout -in 'main', 'terminals', 'win98') {
     throw "Duplicate the shipped layout first with 'herdr-app do layout.clone --name $Layout --as my-tmr-layout', then run this script with -Layout my-tmr-layout."
 }
 
 $layoutPath = Join-Path $herdrHome "layouts/$Layout.json"
+# A layout can be a link into a dotfiles checkout: write the file it points at, not the link.
+$layoutItem = Get-Item -LiteralPath $layoutPath
+if ($layoutItem.LinkType -eq 'SymbolicLink' -and $layoutItem.Target) {
+    $layoutPath = if ([IO.Path]::IsPathRooted($layoutItem.Target)) { $layoutItem.Target } else { Join-Path $layoutItem.DirectoryName $layoutItem.Target }
+}
 $layoutText = [IO.File]::ReadAllText($layoutPath)
 $tree = ConvertFrom-Json -InputObject $layoutText
 
@@ -138,8 +148,9 @@ if ([IO.File]::ReadAllText($layoutPath) -ne $layoutText) {
     throw "Layout '$Layout' changed while installing. Run the script again."
 }
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
-$backup = "$layoutPath.before-tmr-$stamp"
-$pending = "$layoutPath.pending-tmr-$stamp"
-[IO.File]::WriteAllText($pending, ($tree | ConvertTo-Json -Depth 100) + "`n", $encoding)
-[IO.File]::Replace($pending, $layoutPath, $backup)
+$backupDir = Join-Path $herdrHome 'layout-backups'
+New-Item -ItemType Directory -Path $backupDir -Force | Out-Null
+$backup = Join-Path $backupDir "$Layout.before-tmr-$stamp.json"
+[IO.File]::Copy($layoutPath, $backup)
+[IO.File]::WriteAllText($layoutPath, ($tree | ConvertTo-Json -Depth 100) + "`n", $encoding)
 Write-Output "TMR panel added to '$Layout'. Layout backup saved at $backup"
