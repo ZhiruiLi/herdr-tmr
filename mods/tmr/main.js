@@ -13,7 +13,6 @@ const PANEL_SPLIT_MIN = 540;
 const DIFF_ROW_HEIGHT = 21;
 const DIFF_FONT_SIZE = 12;
 const DIFF_GUTTER_WIDTH = 39;
-const DIFF_MODE_KEY = "tmr.diffMode";
 const FILE_STATUS_LABELS = {
   A: "Added", D: "Deleted", M: "Modified", R: "Replaced", C: "Conflict",
   U: "Unmerged", "!": "Missing", "~": "Obstructed", T: "Type changed", S: "Switched"
@@ -584,7 +583,10 @@ export default class Tmr extends View {
 
   renderPreview(repo, t) {
     if (!this.selectedFile) return message("Select a changed file to view its diff.", t);
-    const mode = shared(DIFF_MODE_KEY) === "split" ? "split" : "unified";
+    const modeKey = this.diffView ? "tmr.diffMode.expanded" : "tmr.diffMode.embedded";
+    const defaultMode = this.diffView ? "split" : "unified";
+    const preferredMode = shared(modeKey);
+    const mode = preferredMode === "unified" || preferredMode === "split" ? preferredMode : defaultMode;
     const split = mode === "split";
     const rows = this.preview ?? [];
     const columns = Math.max(8, Math.floor(((this.diffWidth ?? 430) / 2 - DIFF_GUTTER_WIDTH - 42) / (DIFF_FONT_SIZE * 0.64)));
@@ -607,7 +609,7 @@ export default class Tmr extends View {
         .child(div().font_semibold().truncate().child(this.allChanges || this.diffView ? repo.label + " / " + this.selectedFile : this.selectedFile))
         .child(h_flex().gap(4).items_center()
           .children([["unified", "Unified"], ["split", "Split"]].map(([value, label]) =>
-            action("diff-" + value, label, t, () => setShared(DIFF_MODE_KEY, value), true, mode === value)))
+            action("diff-" + value, label, t, () => setShared(modeKey, value), true, mode === value)))
           .child(div().flex_1())
           .when(Boolean(selected), el => el.child(action("expand-diff", "Expand", t, () => this.openDiffDialog(repo, selected))))
           .when(Boolean(this.diffView), el => el.child(action("close-diff", "Close", t, () => closeOverlay(props().overlay))))
