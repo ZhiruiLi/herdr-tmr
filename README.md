@@ -40,9 +40,9 @@ The report shows each repository's result. A repository with uncommitted changes
 
 ## History
 
-Select a Git repository and click **History**. The list shows the commits reachable from the checkout's `HEAD`, newest first, with the subject, short hash, author and date. **Load more** fetches older commits.
+Select a Git repository and click **History**. The view splits in two. The left list shows the commits reachable from the checkout's `HEAD`, newest first, with the subject, short hash, author and date; **Load more** fetches older commits. The right side shows the selected commit: its author, full message and the files it changed with their status and added and removed line counts, with the selected file's diff below.
 
-Select a commit to see its author, full message and the files it changed with their status and added and removed line counts. A merge commit shows the files it brought in against its first parent. Select a file to read its diff in **Unified** or **Split**, the same modes as the working-tree preview. **Back** returns to the commit and then to the list, and **Close** returns to the repository.
+Select a commit to load its details, and select a file to read its diff in **Unified** or **Split**, the same modes as the working-tree preview. The first file opens with its commit. A merge commit shows the files it brought in against its first parent. **Close** returns to the repository.
 
 History reads the checkout as it is and never fetches. Opening branches, starting an update or rebase, or selecting a working-tree file closes the history.
 

@@ -555,6 +555,9 @@ export default class Tmr extends View {
     cx.spawn(async cx => {
       try {
         history.detail = await gitCommit(exec, history.repo, commit.hash);
+        if (this.history === history && history.detailJob === job && history.detail.files.length) {
+          this.selectHistoryFile(history, history.detail.files[0], cx);
+        }
       } catch (error) {
         history.detailError = errorMessage(error);
       } finally {
@@ -587,28 +590,17 @@ export default class Tmr extends View {
 
   renderHistory(t) {
     const history = this.history;
-    const title = history.file ? history.commit.short + " / " + history.file : "History · " + history.label;
-    const body = history.file ? this.renderHistoryDiff(history, t)
-      : history.commit ? this.renderHistoryCommit(history, t) : this.renderHistoryList(history, t);
     return v_flex().size_full().min_h(0).min_w(0)
       .child(h_flex().flex_none().px(10).py(7).gap(8).items_center().border_b(1).border_color(t.border)
-        .when(Boolean(history.file), el => el.child(action("history-back", "Back", t, (_event, cx) => {
-          history.file = null;
-          history.preview = null;
-          history.splitPreview = null;
-          cx.notify();
-        })))
-        .when(!history.file && Boolean(history.commit), el => el.child(action("history-back", "Back", t, (_event, cx) => {
-          history.commit = null;
-          history.detail = null;
-          cx.notify();
-        })))
-        .child(div().flex_1().min_w(0).truncate().font_semibold().child(title))
+        .child(div().flex_1().min_w(0).truncate().font_semibold().child("History · " + history.label))
         .child(action("close-history", "Close", t, (_event, cx) => {
           this.history = null;
           cx.notify();
         })))
-      .child(div().flex_1().min_h(0).min_w(0).child(body));
+      .child(h_flex().flex_1().min_h(0).min_w(0)
+        .child(div().w("38%").max_w(360).flex_none().h_full().min_h(0).border_r(1).border_color(t.border)
+          .child(this.renderHistoryList(history, t)))
+        .child(div().flex_1().h_full().min_w(0).min_h(0).child(this.renderHistoryCommit(history, t))));
   }
 
   renderHistoryList(history, t) {
@@ -620,6 +612,7 @@ export default class Tmr extends View {
         .child(v_virtual_list(id, history.commits.length, HISTORY_ROW_HEIGHT, i => history.commits[i].hash,
           range => history.commits.slice(range.start, range.end).map(commit =>
             v_flex().h(HISTORY_ROW_HEIGHT).flex_none().justify_center().px(10).gap(2)
+              .when(history.commit?.hash === commit.hash, row => row.bg(t.selected))
               .child(div().min_w(0).truncate().font_medium().child(commit.subject))
               .child(div().min_w(0).truncate().text_size(11).text_color(t.muted)
                 .child(commit.short + " · " + commit.author + " · " + commit.date))))
@@ -639,6 +632,7 @@ export default class Tmr extends View {
   renderHistoryCommit(history, t) {
     const commit = history.commit;
     const detail = history.detail;
+    if (!commit) return message("Select a commit to see its details.", t);
     if (history.detailLoading) return message("Reading commit…", t);
     if (!detail) return message(history.detailError || "No commit details.", t);
     const body = detail.message.startsWith(commit.subject) ? detail.message.slice(commit.subject.length).replace(/^\n+/, "") : detail.message;
@@ -654,13 +648,15 @@ export default class Tmr extends View {
         .child(files.length + (files.length === 1 ? " changed file" : " changed files")))
       .children(files.slice(0, FILE_LIMIT).map(file =>
         fileRow(file, detail.lineStats.get(file.path), history.file === file.path, "—", t).id("history-file/" + file.path)
-          .on_click((_event, cx) => this.selectHistoryFile(history, file, cx))));
-    return v_flex().size_full().min_h(0)
-      .child(div().flex_1().min_h(0).child(scroll("tmr-history-commit", content)))
+          .on_click((_event, cx) => this.selectHistoryFile(history, file, cx))))
       .when(files.length > FILE_LIMIT, el => el.child(message("Showing the first " + FILE_LIMIT + " of " + files.length + " changed files.", t)));
+    return v_flex().size_full().min_h(0).min_w(0)
+      .child(div().h("45%").flex_none().min_h(0).child(scroll("tmr-history-commit", content)))
+      .child(div().flex_1().min_h(0).min_w(0).child(this.renderHistoryDiff(history, t)));
   }
 
   renderHistoryDiff(history, t) {
+    if (!history.file) return message("Select a file to view its diff.", t);
     const mode = diffMode(false);
     const split = mode === "split";
     const { shown, width } = diffLayout(history.preview, history, split);
