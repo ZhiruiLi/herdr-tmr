@@ -6,6 +6,7 @@ import { fileDiff, findManifest, gitBranches, readProjects, reposInDirectory, re
 const REFRESH_INTERVAL = 30000;
 const STATUS_WORKERS = 3;
 const FILE_LIMIT = 1000;
+const FILE_ROW_HEIGHT = 26;
 const BRANCH_LIMIT = 200;
 const PREVIEW_LIMIT = 400000;
 // Herdr shares module state between copies of a mod, including tabs for the same manifest.
@@ -43,6 +44,7 @@ export default class Tmr extends View {
   init(_props, cx) {
     this.results = [];
     this.manifestRepos = [];
+    this.allChanges = false;
     this.nextRefresh = 0;
     if (checking()) return;
     const paneId = props()?.pane;
@@ -317,6 +319,7 @@ export default class Tmr extends View {
 
   selectFile(repo, file, cx) {
     const job = {};
+    this.repoRoot = repo.root;
     this.selectedFile = file.path;
     this.preview = null;
     this.previewJob = job;
@@ -334,44 +337,102 @@ export default class Tmr extends View {
     });
   }
 
-  renderRepositoryList(t) {
-    if (!this.results.length) {
-      const empty = this.currentDirectoryOnly && this.manifestPath
-        ? "No TMR repositories in the current directory." : "No repositories in tmr.yml.";
-      return message(this.note || (this.loading ? "Reading tmr.yml…" : empty), t);
+  emptyScopeMessage() {
+    return this.currentDirectoryOnly && this.manifestPath
+      ? "No TMR repositories in the current directory." : "No repositories in tmr.yml.";
+  }
+
+  renderRepositoryList(t, fileCount) {
+    if (!this.manifestPath) return message(this.note || (this.loading ? "Reading tmr.yml…" : this.emptyScopeMessage()), t);
+
+    return v_flex().p(5)
+      .child(h_flex().id("all-changes").px(8).py(7).gap(6).items_center().rounded(5)
+        .when(this.allChanges, row => row.bg(t.selected))
+        .hover(row => row.bg(t.hover)).cursor_pointer()
+        .on_click((_event, cx) => {
+          if (this.switching) return;
+          this.allChanges = true;
+          this.branchPicker = null;
+          cx.notify();
+        })
+        .child(div().flex_1().font_medium().child("All changes"))
+        .child(div().flex_none().text_size(11).text_color(fileCount ? t.accent : t.muted).child(String(fileCount))))
+      .when(!this.results.length && !this.allChanges, el => el.child(message(this.emptyScopeMessage(), t)))
+      .children(this.results.map(repo => {
+        const count = repo.files?.length ?? 0;
+        const state = repo.error ? "Error" : repo.files ? String(count) : repo.pending ? "…" : "—";
+        return v_flex().id("repo/" + repo.root).px(8).py(6).gap(2).rounded(5)
+          .when(!this.allChanges && repo.root === this.repoRoot, el => el.bg(t.selected))
+          .hover(el => el.bg(t.hover)).cursor_pointer()
+          .on_click((_event, cx) => {
+            if (this.switching) return;
+            this.allChanges = false;
+            this.selectRepo(repo.root);
+            cx.notify();
+          })
+          .child(h_flex().gap(6).items_center()
+            .child(div().flex_1().min_w(0).truncate().font_medium().child(repo.name))
+            .child(div().flex_none().text_size(11).text_color(repo.error ? t.ansi1 : count ? t.accent : t.muted).child(state)))
+          .child(div().text_size(11).text_color(t.muted).truncate().child(repo.label))
+          .child(div().text_size(11).text_color(t.dim).truncate().child([repo.kind.toUpperCase(), repo.revision, repo.tracking].filter(Boolean).join(" · ")));
+      }));
+  }
+
+  openFile(repo, file, cx) {
+    if (this.switching || this.updateReport?.running) return;
+    this.branchPicker = null;
+    this.showUpdateReport = false;
+    this.selectFile(repo, file, cx);
+  }
+
+  renderFileRow(repo, file, t) {
+    return h_flex().w_full().h(FILE_ROW_HEIGHT).flex_none().items_center().px(8).gap(7)
+      .when(this.repoRoot === repo.root && this.selectedFile === file.path, row => row.bg(t.selected))
+      .hover(row => row.bg(t.hover)).cursor_pointer()
+      .child(div().flex_none().w(23).text_size(11).text_color(t.accent).child(file.code))
+      .child(div().min_w(0).flex_1().truncate().child(file.path));
+  }
+
+  renderAllChanges(t) {
+    const rows = [];
+    let errors = 0;
+    for (const repo of this.results) {
+      if (repo.error) errors++;
+      if (!repo.files?.length) continue;
+      rows.push({ key: JSON.stringify([repo.root]), repo });
+      for (const file of repo.files) {
+        rows.push({ key: JSON.stringify([repo.root, file.path]), repo, file });
+      }
     }
-    return v_flex().p(5).children(this.results.map(repo => {
-      const count = repo.files?.length ?? 0;
-      const state = repo.error ? "Error" : repo.files ? String(count) : repo.pending ? "…" : "—";
-      return v_flex().id("repo/" + repo.root).px(8).py(6).gap(2).rounded(5)
-        .when(repo.root === this.repoRoot, el => el.bg(t.selected))
-        .hover(el => el.bg(t.hover)).cursor_pointer()
-        .on_click((_event, cx) => { this.selectRepo(repo.root); cx.notify(); })
-        .child(h_flex().gap(6).items_center()
-          .child(div().flex_1().min_w(0).truncate().font_medium().child(repo.name))
-          .child(div().flex_none().text_size(11).text_color(repo.error ? t.ansi1 : count ? t.accent : t.muted).child(state)))
-        .child(div().text_size(11).text_color(t.muted).truncate().child(repo.label))
-        .child(div().text_size(11).text_color(t.dim).truncate().child([repo.kind.toUpperCase(), repo.revision, repo.tracking].filter(Boolean).join(" · ")));
-    }));
+    const statusWarning = errors ? `Status unavailable for ${errors} ${errors === 1 ? "repository" : "repositories"}.` : "";
+    const empty = this.loading ? "Reading repository status…" : this.results.length
+      ? statusWarning || "No local changes." : this.emptyScopeMessage();
+    const id = "tmr-all-files";
+
+    return v_flex().size_full().min_h(0)
+      .child(div().flex_none().px(10).py(7).border_b(1).border_color(t.border).font_semibold().child("All changes"))
+      .child(rows.length === 0 ? message(empty, t) : div().flex_1().min_h(0).relative()
+        .child(v_virtual_list(id, rows.length, FILE_ROW_HEIGHT, i => rows[i].key,
+          range => rows.slice(range.start, range.end).map(({ repo, file }) => file
+            ? this.renderFileRow(repo, file, t)
+            : h_flex().h(FILE_ROW_HEIGHT).px(8).gap(6).items_center().bg(t.raised)
+              .child(div().flex_1().min_w(0).truncate().font_medium().child(repo.label))
+              .child(div().flex_none().text_size(11).text_color(t.muted).child(String(repo.files.length)))))
+          .size_full().on_item_click((key, cx) => {
+            const row = rows.find(row => row.key === key);
+            if (row?.file) this.openFile(row.repo, row.file, cx);
+          }))
+        .child(Scrollbar.vertical(id).viewport_from_layout().absolute().inset_0()))
+      .when(rows.length > 0 && errors > 0, el => el.child(message(statusWarning, t)));
   }
 
   renderFiles(repo, t) {
-    if (!repo) return div();
     const files = repo.files ?? [];
     const status = repo.error || (repo.pending ? "Reading repository status…" : "No local changes.");
     const list = files.length === 0 ? message(status, t)
       : v_flex().children(files.slice(0, FILE_LIMIT).map(file =>
-        h_flex().id("file/" + file.path).w_full().h(26).flex_none().items_center().px(8).gap(7)
-          .when(this.selectedFile === file.path, row => row.bg(t.selected))
-          .hover(row => row.bg(t.hover)).cursor_pointer()
-          .on_click((_event, cx) => {
-            if (this.switching || this.updateReport?.running) return;
-            this.branchPicker = null;
-            this.showUpdateReport = false;
-            this.selectFile(repo, file, cx);
-          })
-          .child(div().flex_none().w(23).text_size(11).text_color(t.accent).child(file.code))
-          .child(div().min_w(0).flex_1().truncate().child(file.path))));
+        this.renderFileRow(repo, file, t).id("file/" + file.path)
+          .on_click((_event, cx) => this.openFile(repo, file, cx))));
     return v_flex().size_full().min_h(0)
       .child(v_flex().flex_none().px(10).py(7).gap(2).border_b(1).border_color(t.border)
         .child(h_flex().gap(8).items_center()
@@ -388,7 +449,7 @@ export default class Tmr extends View {
       .when(files.length > FILE_LIMIT, el => el.child(message("Showing the first " + FILE_LIMIT + " of " + files.length + " changed files.", t)));
   }
 
-  renderPreview(t) {
+  renderPreview(repo, t) {
     if (!this.selectedFile) return message("Select a changed file to view its diff.", t);
     const lines = this.preview;
     if (!lines) return message("Loading diff…", t);
@@ -396,7 +457,7 @@ export default class Tmr extends View {
     const longLine = lines.reduce((max, line) => Math.max(max, line.length), 0);
     return v_flex().size_full().min_h(0).min_w(0)
       .child(div().flex_none().px(10).py(7).border_b(1).border_color(t.border)
-        .font_semibold().truncate().child(this.selectedFile))
+        .font_semibold().truncate().child(this.allChanges ? repo.label + " / " + this.selectedFile : this.selectedFile))
       .child(div().flex_1().min_h(0).min_w(0).relative().font_family(settings().font_family ?? "JetBrains Mono")
         .child(div().id("tmr-diff-x").size_full().overflow_x_scrollbar()
           .child(div().w_full().h_full().min_w(Math.max(240, Math.min(24000, longLine * fontSize + 24)))
@@ -412,6 +473,8 @@ export default class Tmr extends View {
     const t = theme();
     const repo = this.results.find(repo => repo.root === this.repoRoot);
     const changed = this.results.filter(repo => repo.files?.length).length;
+    const fileCount = this.results.reduce((total, repo) => total + (repo.files?.length ?? 0), 0);
+    const showAllChanges = Boolean(this.allChanges && this.manifestPath);
     const scopeEnabled = Boolean(this.manifestPath && !this.loading && !this.busy);
     return v_flex().id("tmr").size_full().min_h(0).min_w(0).overflow_hidden()
       .bg(t.background).text_color(t.foreground).text_size(13)
@@ -431,13 +494,13 @@ export default class Tmr extends View {
           (_event, cx) => this.updateRepos(null, cx), !this.loading && !this.busy && this.results.length > 0)))
       .child(h_flex().flex_1().min_h(0).min_w(0)
         .child(div().w(226).flex_none().h_full().min_h(0).border_r(1).border_color(t.border)
-          .child(scroll("tmr-repositories", this.renderRepositoryList(t))))
-        .when(Boolean(repo), el => el
+          .child(scroll("tmr-repositories", this.renderRepositoryList(t, fileCount))))
+        .when(showAllChanges || Boolean(repo), el => el
           .child(div().w(320).flex_none().h_full().min_h(0).border_r(1).border_color(t.border)
-            .child(this.renderFiles(repo, t))))
+            .child(showAllChanges ? this.renderAllChanges(t) : this.renderFiles(repo, t))))
         .child(div().flex_1().h_full().min_w(0).min_h(0)
           .child(this.showUpdateReport ? this.renderUpdateReport(t)
             : this.branchPicker && repo ? this.renderBranchPicker(repo, t)
-              : repo ? this.renderPreview(t) : div())));
+              : repo || showAllChanges ? this.renderPreview(repo, t) : div())));
   }
 }

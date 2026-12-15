@@ -4,7 +4,7 @@ Inspect, update, and switch Git branches across a [UGIT](https://ugit.qq.com/) T
 
 The mod finds the nearest ancestor `tmr.yml` from the active Herdr space's folder and lists the entries in `projects`. Each path is resolved from the directory containing the manifest. The Git repository that holds the manifest is excluded. A project root declared in the manifest and an independently checked-out repository nested under that root are shown separately.
 
-Select a repository to see its changed files, then select a file to see its diff. The list shows Git branches and ahead/behind counts against the locally known upstream, SVN working-copy root revisions, and per-repository errors. Git previews show staged and working-tree changes separately. Use **Refresh** for an immediate scan. The visible tab also refreshes while the Herdr window is focused.
+Select **All changes** at the top of the sidebar to see the changed files in the current scope, grouped by repository. The sidebar shows the total changed-file count. Click a file to see its diff with the repository path in the heading. Select a repository in the sidebar to see its own files, Git branch and ahead/behind counts against the locally known upstream, SVN working-copy root revision, or status error. Git previews show staged and working-tree changes separately. Use **Refresh** for an immediate scan. The visible tab also refreshes while the Herdr window is focused.
 
 ## Choose the repository scope
 
@@ -69,7 +69,7 @@ projects:
     repoType: svn
 ```
 
-The repository count includes clean checkouts. The file list displays at most 1,000 changed paths per repository. Large previews may be truncated.
+The repository count includes clean checkouts. **All changes** includes every changed path returned by the status scans. The single-repository view displays up to 1,000 changed paths. Large previews may be truncated.
 
 See [RECIPE.md](RECIPE.md) for the build brief and a preview of the mod.
 
