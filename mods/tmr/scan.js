@@ -8,6 +8,8 @@ const LOCAL_REF = "refs/heads/";
 const REMOTE_REF = "refs/remotes/";
 const REF_FIELDS = "%(refname)%00%(objectname)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(upstream)";
 const UPDATE_TIMEOUT = 600000;
+const VALIDATION_TTL = 300000;
+const UNTRACKED_READERS = 4;
 const SVN = ["--non-interactive"];
 const SVN_CODES = {
   added: "A", conflicted: "C", deleted: "D", incomplete: "!", missing: "!",
@@ -101,10 +103,21 @@ async function command(exec, repo, program, args, timeout = 20000) {
   return result.stdout;
 }
 
-async function assertGitRoot(exec, repo) {
+// Starting Git costs about as much as reading a small repository, so a checkout that was verified
+// to be its own repository stays verified for a while and later reads skip that step. Writes pass
+// `fresh` and verify every time.
+const validatedRoots = new Map();
+
+async function assertGitRoot(exec, repo, fresh = false) {
   if (repo.kind !== "git") throw new Error("Branch switching requires a Git checkout");
+  const key = pathKey(repo.root);
+  if (!fresh) {
+    const validUntil = validatedRoots.get(key);
+    if (validUntil && validUntil > Date.now()) return;
+  }
   const root = await command(exec, repo, "git", [...GIT_READ, "rev-parse", "--show-toplevel"]);
-  if (pathKey(root.trimEnd()) !== pathKey(repo.root)) throw new Error("This directory has no independent Git checkout");
+  if (pathKey(root.trimEnd()) !== key) throw new Error("This directory has no independent Git checkout");
+  validatedRoots.set(key, Date.now() + VALIDATION_TTL);
 }
 
 export async function gitBranches(exec, repo) {
@@ -124,7 +137,7 @@ export async function gitBranches(exec, repo) {
 }
 
 export async function switchGitBranch(exec, repo, branch, repos) {
-  await assertGitRoot(exec, repo);
+  await assertGitRoot(exec, repo, true);
   const ref = branch.ref;
   const remote = ref.startsWith(REMOTE_REF);
   if (!remote && !ref.startsWith(LOCAL_REF)) throw new Error("Select a local or remote-tracking branch");
@@ -161,7 +174,7 @@ async function protectNestedGitCheckouts(exec, repo, target, repos, from = "--ca
 }
 
 async function updateGit(exec, repo, repos) {
-  await assertGitRoot(exec, repo);
+  await assertGitRoot(exec, repo, true);
   const git = args => command(exec, repo, "git", [...GIT_READ, ...args]);
   const head = await exec("git", [...GIT_READ, "symbolic-ref", "--quiet", "HEAD"], { cwd: repo.root, timeout: 20000 });
   if (head.code === 1) return { state: "Skipped", detail: "Check out a local branch with at least one commit." };
@@ -222,6 +235,7 @@ async function trackedChanges(git) {
 }
 
 async function rebaseGit(exec, repo, repos, branch, expected) {
+  await assertGitRoot(exec, repo, true);
   const git = args => command(exec, repo, "git", [...GIT_READ, ...args]);
   const output = await git(["for-each-ref", "--format=" + REF_FIELDS, branch, LOCAL_REF + expected]);
   const fields = new Map(output.split(/\r?\n/).filter(Boolean).map(line => line.split("\0")).map(parts => [parts[0], parts]));
@@ -293,7 +307,6 @@ export async function updateRepository(exec, repo, repos) {
 
 export async function rebaseRepository(exec, repo, repos) {
   if (repo.kind !== "git") return { state: "Skipped", detail: "Rebase requires a Git checkout" };
-  await assertGitRoot(exec, repo);
   if (!repo.expectedBranch) return { state: "Skipped", detail: "tmr.yml has no branch for this project." };
   const head = await exec("git", [...GIT_READ, "symbolic-ref", "--quiet", "HEAD"], { cwd: repo.root, timeout: 20000 });
   if (head.code === 1) {
@@ -499,23 +512,27 @@ export async function repoLineStats(exec, read, repo, files, isCurrent) {
   } catch {
     // Keep the status and diff available when line statistics cannot be collected.
   }
-  for (const file of files) {
-    if (!file.untracked) continue;
-    if (!isCurrent()) break;
-    try {
-      const text = await readUntracked(read, repo, file);
-      if (text === null) continue;
-      const path = repo.kind === "svn" ? file.path.replaceAll("\\", "/") : file.path;
-      if (isBinaryText(text)) addStats(stats, path, "-", "-");
-      else {
-        let lines = Number(text.length > 0 && !text.endsWith("\n"));
-        for (let cursor = text.indexOf("\n"); cursor !== -1; cursor = text.indexOf("\n", cursor + 1)) lines++;
-        addStats(stats, path, lines, 0);
+  const untracked = files.filter(file => file.untracked);
+  let cursor = 0;
+  await Promise.all(Array.from({ length: Math.min(UNTRACKED_READERS, untracked.length) }, async () => {
+    while (cursor < untracked.length) {
+      const file = untracked[cursor++];
+      if (!isCurrent()) return;
+      try {
+        const text = await readUntracked(read, repo, file);
+        if (text === null) continue;
+        const path = repo.kind === "svn" ? file.path.replaceAll("\\", "/") : file.path;
+        if (isBinaryText(text)) addStats(stats, path, "-", "-");
+        else {
+          let lines = Number(text.length > 0 && !text.endsWith("\n"));
+          for (let index = text.indexOf("\n"); index !== -1; index = text.indexOf("\n", index + 1)) lines++;
+          addStats(stats, path, lines, 0);
+        }
+      } catch {
+        // Missing files, unversioned directories and oversized reads have no text counts.
       }
-    } catch {
-      // Missing files, unversioned directories and oversized reads have no text counts.
     }
-  }
+  }));
   return stats;
 }
 

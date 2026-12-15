@@ -5,7 +5,8 @@ import { previewRows, splitRows } from "./diff.js";
 import { commitFileDiff, fileDiff, findManifest, gitBranches, gitCommit, gitHistory, readProjects, rebaseRepository, repoLineStats, reposInDirectory, repoStatus, switchGitBranch, updateRepository } from "./scan.js";
 
 const REFRESH_INTERVAL = 30000;
-const STATUS_WORKERS = 3;
+const STATUS_WORKERS = 6;
+const SCAN_NOTIFY_MS = 120;
 const FILE_LIMIT = 1000;
 const FILE_ROW_HEIGHT = 26;
 const BRANCH_LIMIT = 200;
@@ -228,6 +229,67 @@ export default class Tmr extends View {
     this.refresh(cx);
   }
 
+  // A redraw repaints the whole window, so progress inside a scan is coalesced.
+  notifySoon(cx) {
+    if (this.notifyPending) return;
+    this.notifyPending = true;
+    cx.timer.after(SCAN_NOTIFY_MS, cx => {
+      this.notifyPending = false;
+      cx.notify();
+    });
+  }
+
+  // Line statistics are reused while a repository's changed files stay the same.
+  async scanRepo(repo, isCurrent, cx) {
+    const status = await repoStatus(exec, repo);
+    const unchanged = Boolean(repo.lineStats) && status.files.length === repo.files?.length &&
+      status.files.every((file, index) => file.path === repo.files[index].path && file.code === repo.files[index].code);
+    Object.assign(repo, status, { error: "", lineStats: unchanged ? repo.lineStats : null });
+    repo.pending = false;
+    this.notifySoon(cx);
+    if (repo.files.length && !unchanged && isCurrent()) {
+      repo.lineStats = await repoLineStats(exec, readTextFile, repo, repo.files, isCurrent);
+      this.notifySoon(cx);
+    }
+  }
+
+  // Rescan only the repositories a write touched instead of the whole manifest.
+  refreshRepos(roots, cx) {
+    if (this.panel && (focused()?.space ?? null) !== this.spaceId) return;
+    if (this.loading || this.busy || !this.manifestPath) return;
+    const targets = this.results.filter(repo => roots.includes(repo.root));
+    if (!targets.length) return this.refresh(cx);
+    const job = {};
+    this.scanJob = job;
+    this.loading = true;
+    for (const repo of targets) repo.pending = true;
+    cx.notify();
+    cx.spawn(async cx => {
+      try {
+        for (const repo of targets) {
+          try {
+            await this.scanRepo(repo, () => this.scanJob === job, cx);
+          } catch (error) {
+            Object.assign(repo, { error: errorMessage(error), revision: "", branchName: null, tracking: "", files: [], pending: false });
+          }
+        }
+        const selected = this.results.find(repo => repo.root === this.repoRoot);
+        if (this.selectedFile) {
+          const file = selected?.files?.find(file => file.path === this.selectedFile);
+          if (file) this.selectFile(selected, file, cx);
+          else this.selectRepo(this.repoRoot);
+        }
+      } finally {
+        if (this.scanJob === job) {
+          this.scanJob = null;
+          this.loading = false;
+          this.nextRefresh = Date.now() + REFRESH_INTERVAL;
+          cx.notify();
+        }
+      }
+    });
+  }
+
   refresh(cx) {
     if (this.panel && (focused()?.space ?? null) !== this.spaceId) {
       cx.notify();
@@ -289,19 +351,12 @@ export default class Tmr extends View {
             if (this.scanJob !== job) return;
             const repo = repos[cursor++];
             try {
-              Object.assign(repo, await repoStatus(exec, repo), { error: "", lineStats: null });
+              await this.scanRepo(repo, () => this.scanJob === job, cx);
             } catch (error) {
-              Object.assign(repo, { error: errorMessage(error), revision: "", branchName: null, tracking: "", files: [] });
+              Object.assign(repo, { error: errorMessage(error), revision: "", branchName: null, tracking: "", files: [], pending: false });
             }
-            repo.pending = false;
             if (this.scanJob !== job) return;
-            cx.notify();
-            if (repo.files.length) {
-              const stats = await repoLineStats(exec, readTextFile, repo, repo.files, () => this.scanJob === job);
-              if (this.scanJob !== job) return;
-              repo.lineStats = stats;
-              cx.notify();
-            }
+            this.notifySoon(cx);
           }
         }));
         if (this.scanJob !== job) return;
@@ -388,7 +443,7 @@ export default class Tmr extends View {
       } finally {
         this.switching = false;
         if (!picker.switchError) this.selectRepo(repo.root);
-        this.refresh(cx);
+        this.refreshRepos([repo.root], cx);
       }
     });
   }
@@ -434,7 +489,7 @@ export default class Tmr extends View {
       } finally {
         activeWrites.delete(key);
         report.running = false;
-        this.refresh(cx);
+        this.refreshRepos(report.rows.map(row => row.root), cx);
       }
     });
   }
