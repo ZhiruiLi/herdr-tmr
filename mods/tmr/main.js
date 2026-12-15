@@ -2,7 +2,7 @@ import { View, div } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, Scrollbar, v_virtual_list } from "gpui-base";
 import { checking, closeOverlay, exec, focused, layout, openOverlay, panes, props, readTextFile, setShared, settings, shared, spaces, theme, window } from "herdr";
 import { previewRows, splitRows } from "./diff.js";
-import { fileDiff, findManifest, gitBranches, readProjects, rebaseRepository, repoLineStats, reposInDirectory, repoStatus, switchGitBranch, updateRepository } from "./scan.js";
+import { commitFileDiff, fileDiff, findManifest, gitBranches, gitCommit, gitHistory, readProjects, rebaseRepository, repoLineStats, reposInDirectory, repoStatus, switchGitBranch, updateRepository } from "./scan.js";
 
 const REFRESH_INTERVAL = 30000;
 const STATUS_WORKERS = 3;
@@ -13,6 +13,8 @@ const PANEL_SPLIT_MIN = 540;
 const DIFF_ROW_HEIGHT = 21;
 const DIFF_FONT_SIZE = 12;
 const DIFF_GUTTER_WIDTH = 39;
+const HISTORY_PAGE = 200;
+const HISTORY_ROW_HEIGHT = 46;
 const FILE_STATUS_LABELS = {
   A: "Added", D: "Deleted", M: "Modified", R: "Replaced", C: "Conflict",
   U: "Unmerged", "!": "Missing", "~": "Obstructed", T: "Type changed", S: "Switched"
@@ -51,6 +53,69 @@ function scroll(id, content) {
 
 function message(text, t) {
   return div().p(12).text_size(12).text_color(t.muted).child(text);
+}
+
+function diffMode(expanded) {
+  const preferred = shared(expanded ? "tmr.diffMode.expanded" : "tmr.diffMode.embedded");
+  return preferred === "unified" || preferred === "split" ? preferred : expanded ? "split" : "unified";
+}
+
+// `state` keeps the measured width and the cached split rows of the view that shows the diff.
+function diffLayout(preview, state, split) {
+  const rows = preview ?? [];
+  const columns = Math.max(8, Math.floor(((state.diffWidth ?? 430) / 2 - DIFF_GUTTER_WIDTH - 42) / (DIFF_FONT_SIZE * 0.64)));
+  if (split && preview && state.splitPreview?.columns !== columns) {
+    state.splitPreview = { columns, rows: splitRows(rows, columns) };
+  }
+  const shown = split ? state.splitPreview?.rows ?? [] : rows;
+  const longLine = split ? 0 : rows.reduce((max, row) => Math.max(max, row.text.length), 0);
+  return { shown, width: split ? 0 : Math.max(240, Math.min(24000, longLine * DIFF_FONT_SIZE + 140)) };
+}
+
+function diffRow(row, split, t) {
+  if (split && ("left" in row || "right" in row)) {
+    return h_flex().w_full().h(DIFF_ROW_HEIGHT).text_size(DIFF_FONT_SIZE)
+      .child(div().flex_1().min_w(0).overflow_hidden().border_r(1).border_color(t.border)
+        .child(diffLine(row.left, "old", t)))
+      .child(div().flex_1().min_w(0).overflow_hidden().child(diffLine(row.right, "new", t)));
+  }
+  if (row.kind === "delete" || row.kind === "add" || row.kind === "context") {
+    return diffLine(row, "both", t).text_size(DIFF_FONT_SIZE);
+  }
+  return div().w_full().h(DIFF_ROW_HEIGHT).px(9).text_size(DIFF_FONT_SIZE).whitespace_nowrap()
+    .when(row.kind === "section", el => el.font_semibold().bg(t.raised))
+    .when(row.kind === "hunk", el => el.bg(t.raised))
+    .text_color(row.kind === "hunk" ? t.accent : t.muted).child(row.text || " ");
+}
+
+function diffRows(id, shown, width, split, t) {
+  return div().flex_1().min_h(0).min_w(0).relative().font_family(settings().font_family ?? "JetBrains Mono")
+    .child(div().id(id + "/horizontal").size_full().overflow_x_scrollbar()
+      .child(div().w_full().h_full().min_w(width)
+        .child(v_virtual_list(id, shown.length, DIFF_ROW_HEIGHT, i => String(i),
+          range => shown.slice(range.start, range.end).map(row => diffRow(row, split, t))).size_full())))
+    .child(Scrollbar.vertical(id).viewport_from_layout().absolute().inset_0());
+}
+
+function splitHeader(t) {
+  return h_flex().flex_none().bg(t.raised).text_size(11).text_color(t.muted)
+    .child(div().flex_1().px(10).py(4).border_r(1).border_color(t.border).child("Before"))
+    .child(div().flex_1().px(10).py(4).child("After"));
+}
+
+function fileRow(file, stats, selected, empty, t) {
+  const status = file.untracked ? "Untracked" :
+    [...file.code].filter(code => code !== ".").map(code => FILE_STATUS_LABELS[code] ?? code).join(" / ");
+  return h_flex().w_full().h(FILE_ROW_HEIGHT).flex_none().items_center().px(8).gap(7)
+    .when(selected, row => row.bg(t.selected))
+    .hover(row => row.bg(t.hover)).cursor_pointer()
+    .child(div().flex_none().w(23).text_size(11).text_color(t.accent).tooltip(status).child(file.code))
+    .child(div().min_w(0).flex_1().truncate().child(file.path))
+    .child(h_flex().flex_none().gap(7).text_size(11)
+      .when(Boolean(stats && !stats.binary), el => el
+        .child(div().text_color(t.ansi2).child("+" + stats.added))
+        .child(div().text_color(t.ansi1).child("−" + stats.removed)))
+      .when(!stats || stats.binary, el => el.child(div().text_color(t.muted).child(stats?.binary ? "Binary" : empty))));
 }
 
 function revisionLabel(repo, t) {
@@ -92,6 +157,7 @@ export default class Tmr extends View {
     this.manifestRepos = [];
     this.allChanges = this.panel;
     this.nextRefresh = 0;
+    this.history = null;
     if (checking()) return;
     if (this.diffView) {
       const repo = this.diffView.repo;
@@ -269,6 +335,7 @@ export default class Tmr extends View {
     this.repoRoot = root;
     this.clearPreview();
     this.branchPicker = null;
+    this.history = null;
   }
 
   clearPreview() {
@@ -281,6 +348,7 @@ export default class Tmr extends View {
   openBranches(repo, cx) {
     if (this.busy) return;
     this.showUpdateReport = false;
+    this.history = null;
     const input = InputState.new({ placeholder: "Filter branches…" });
     const picker = { input, query: "", branches: null };
     this.branchPicker = picker;
@@ -337,6 +405,7 @@ export default class Tmr extends View {
     this.updateReport = report;
     this.showUpdateReport = true;
     this.branchPicker = null;
+    this.history = null;
     activeWrites.add(key);
     cx.notify();
     cx.spawn(async cx => {
@@ -430,6 +499,185 @@ export default class Tmr extends View {
           t, (_event, cx) => this.switchBranch(repo, picker, cx), enabled)));
   }
 
+  openHistory(repo, cx) {
+    if (this.busy || repo.kind !== "git" || repo.error) return;
+    this.showUpdateReport = false;
+    this.branchPicker = null;
+    const history = {
+      repo: { root: repo.root, kind: "git" }, label: repo.label, commits: null, loading: true, error: "", more: false, loadingMore: false,
+      commit: null, detail: null, detailLoading: false, detailError: "", file: null, preview: null, splitPreview: null, previewJob: null
+    };
+    this.history = history;
+    cx.notify();
+    cx.spawn(async cx => {
+      try {
+        history.commits = await gitHistory(exec, history.repo, { limit: HISTORY_PAGE });
+        history.more = history.commits.length === HISTORY_PAGE;
+      } catch (error) {
+        history.error = errorMessage(error);
+      } finally {
+        history.loading = false;
+        if (this.history === history) cx.notify();
+      }
+    });
+  }
+
+  loadMoreHistory(history, cx) {
+    if (history.loadingMore || !history.more) return;
+    history.loadingMore = true;
+    cx.notify();
+    cx.spawn(async cx => {
+      try {
+        const more = await gitHistory(exec, history.repo, { skip: history.commits.length, limit: HISTORY_PAGE });
+        history.commits = [...history.commits, ...more];
+        history.more = more.length === HISTORY_PAGE;
+      } catch (error) {
+        history.error = errorMessage(error);
+      } finally {
+        history.loadingMore = false;
+        if (this.history === history) cx.notify();
+      }
+    });
+  }
+
+  selectCommit(history, commit, cx) {
+    const job = {};
+    history.commit = commit;
+    history.detail = null;
+    history.detailError = "";
+    history.detailLoading = true;
+    history.detailJob = job;
+    history.file = null;
+    history.preview = null;
+    history.splitPreview = null;
+    history.previewJob = null;
+    cx.notify();
+    cx.spawn(async cx => {
+      try {
+        history.detail = await gitCommit(exec, history.repo, commit.hash);
+      } catch (error) {
+        history.detailError = errorMessage(error);
+      } finally {
+        history.detailLoading = false;
+        if (this.history === history && history.detailJob === job) cx.notify();
+      }
+    });
+  }
+
+  selectHistoryFile(history, file, cx) {
+    const job = {};
+    history.file = file.path;
+    history.preview = null;
+    history.splitPreview = null;
+    history.previewJob = job;
+    cx.notify();
+    cx.spawn(async cx => {
+      let text;
+      try {
+        text = await commitFileDiff(exec, history.repo, history.commit.hash, file.path);
+      } catch (error) {
+        text = errorMessage(error);
+      }
+      if (this.history !== history || history.previewJob !== job) return;
+      history.preview = previewRows(text);
+      history.splitPreview = null;
+      cx.notify();
+    });
+  }
+
+  renderHistory(t) {
+    const history = this.history;
+    const title = history.file ? history.commit.short + " / " + history.file : "History · " + history.label;
+    const body = history.file ? this.renderHistoryDiff(history, t)
+      : history.commit ? this.renderHistoryCommit(history, t) : this.renderHistoryList(history, t);
+    return v_flex().size_full().min_h(0).min_w(0)
+      .child(h_flex().flex_none().px(10).py(7).gap(8).items_center().border_b(1).border_color(t.border)
+        .when(Boolean(history.file), el => el.child(action("history-back", "Back", t, (_event, cx) => {
+          history.file = null;
+          history.preview = null;
+          history.splitPreview = null;
+          cx.notify();
+        })))
+        .when(!history.file && Boolean(history.commit), el => el.child(action("history-back", "Back", t, (_event, cx) => {
+          history.commit = null;
+          history.detail = null;
+          cx.notify();
+        })))
+        .child(div().flex_1().min_w(0).truncate().font_semibold().child(title))
+        .child(action("close-history", "Close", t, (_event, cx) => {
+          this.history = null;
+          cx.notify();
+        })))
+      .child(div().flex_1().min_h(0).min_w(0).child(body));
+  }
+
+  renderHistoryList(history, t) {
+    if (history.loading) return message("Reading history…", t);
+    if (!history.commits) return message(history.error || "No history available.", t);
+    const id = "tmr-history";
+    return v_flex().size_full().min_h(0)
+      .child(div().flex_1().min_h(0).relative()
+        .child(v_virtual_list(id, history.commits.length, HISTORY_ROW_HEIGHT, i => history.commits[i].hash,
+          range => history.commits.slice(range.start, range.end).map(commit =>
+            v_flex().h(HISTORY_ROW_HEIGHT).flex_none().justify_center().px(10).gap(2)
+              .child(div().min_w(0).truncate().font_medium().child(commit.subject))
+              .child(div().min_w(0).truncate().text_size(11).text_color(t.muted)
+                .child(commit.short + " · " + commit.author + " · " + commit.date))))
+          .size_full().on_item_click((key, cx) => {
+            const commit = history.commits.find(commit => commit.hash === key);
+            if (commit) this.selectCommit(history, commit, cx);
+          }))
+        .child(Scrollbar.vertical(id).viewport_from_layout().absolute().inset_0()))
+      .when(history.more || Boolean(history.error), el => el.child(
+        h_flex().flex_none().px(10).py(7).gap(8).items_center().border_t(1).border_color(t.border)
+          .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.muted)
+            .child(history.error || "Showing the most recent " + history.commits.length + " commits."))
+          .when(history.more, row => row.child(action("history-more", history.loadingMore ? "Loading…" : "Load more", t,
+            (_event, cx) => this.loadMoreHistory(history, cx), !history.loadingMore)))));
+  }
+
+  renderHistoryCommit(history, t) {
+    const commit = history.commit;
+    const detail = history.detail;
+    if (history.detailLoading) return message("Reading commit…", t);
+    if (!detail) return message(history.detailError || "No commit details.", t);
+    const body = detail.message.startsWith(commit.subject) ? detail.message.slice(commit.subject.length).replace(/^\n+/, "") : detail.message;
+    const files = detail.files;
+    const content = v_flex()
+      .child(v_flex().flex_none().px(10).py(8).gap(3).border_b(1).border_color(t.border)
+        .child(div().font_semibold().child(commit.subject))
+        .child(div().text_size(11).text_color(t.muted).child(detail.author + " <" + detail.email + ">"))
+        .child(div().text_size(11).text_color(t.muted).child(detail.date.replace("T", " ") + " · " + commit.short))
+        .when(Boolean(body), el => el.child(v_flex().pt(4).gap(1).text_size(12)
+          .children(body.split(/\r?\n/).map(line => div().child(line || " "))))))
+      .child(div().flex_none().px(10).py(6).text_size(11).text_color(t.muted)
+        .child(files.length + (files.length === 1 ? " changed file" : " changed files")))
+      .children(files.slice(0, FILE_LIMIT).map(file =>
+        fileRow(file, detail.lineStats.get(file.path), history.file === file.path, "—", t).id("history-file/" + file.path)
+          .on_click((_event, cx) => this.selectHistoryFile(history, file, cx))));
+    return v_flex().size_full().min_h(0)
+      .child(div().flex_1().min_h(0).child(scroll("tmr-history-commit", content)))
+      .when(files.length > FILE_LIMIT, el => el.child(message("Showing the first " + FILE_LIMIT + " of " + files.length + " changed files.", t)));
+  }
+
+  renderHistoryDiff(history, t) {
+    const mode = diffMode(false);
+    const split = mode === "split";
+    const { shown, width } = diffLayout(history.preview, history, split);
+    return v_flex().id("tmr-history-diff").size_full().min_h(0).min_w(0)
+      .on_size_change(({ width }, cx) => {
+        const logicalWidth = width / settings().zoom;
+        if (history.diffWidth === logicalWidth) return;
+        history.diffWidth = logicalWidth;
+        cx.notify();
+      })
+      .child(h_flex().flex_none().min_w(0).px(10).py(6).gap(6).border_b(1).border_color(t.border)
+        .children([["unified", "Unified"], ["split", "Split"]].map(([value, label]) =>
+          action("history-diff-" + value, label, t, () => setShared("tmr.diffMode.embedded", value), true, mode === value))))
+      .when(split, el => el.child(splitHeader(t)))
+      .child(!history.preview ? message("Loading diff…", t) : diffRows("tmr-history-diff/" + mode, shown, width, split, t));
+  }
+
   selectFile(repo, file, cx) {
     const job = {};
     this.repoRoot = repo.root;
@@ -468,6 +716,7 @@ export default class Tmr extends View {
           this.allChanges = true;
           this.showRepositories = false;
           this.branchPicker = null;
+          this.history = null;
           cx.notify();
         })
         .child(div().flex_1().font_medium().child("All changes"))
@@ -498,6 +747,7 @@ export default class Tmr extends View {
     if (this.switching || this.updateReport?.running) return;
     this.branchPicker = null;
     this.showUpdateReport = false;
+    this.history = null;
     if (this.panel) {
       const panelWidth = layoutNode(layout(), "panel")?.size?.px;
       if ((this.panelWidth ?? panelWidth ?? 0) < PANEL_SPLIT_MIN) {
@@ -516,19 +766,8 @@ export default class Tmr extends View {
 
   renderFileRow(repo, file, t) {
     const stats = repo.lineStats?.get(repo.kind === "svn" ? file.path.replaceAll("\\", "/") : file.path);
-    const status = file.untracked ? "Untracked" :
-      [...file.code].filter(code => code !== ".").map(code => FILE_STATUS_LABELS[code] ?? code).join(" / ");
-    return h_flex().w_full().h(FILE_ROW_HEIGHT).flex_none().items_center().px(8).gap(7)
-      .when(this.repoRoot === repo.root && this.selectedFile === file.path, row => row.bg(t.selected))
-      .hover(row => row.bg(t.hover)).cursor_pointer()
-      .child(div().flex_none().w(23).text_size(11).text_color(t.accent).tooltip(status).child(file.code))
-      .child(div().min_w(0).flex_1().truncate().child(file.path))
-      .child(h_flex().flex_none().gap(7).text_size(11)
-        .when(Boolean(stats && !stats.binary), el => el
-          .child(div().text_color(t.ansi2).child("+" + stats.added))
-          .child(div().text_color(t.ansi1).child("−" + stats.removed)))
-        .when(!stats || stats.binary, el => el.child(div().text_color(t.muted)
-          .child(stats?.binary ? "Binary" : repo.kind === "svn" && file.code[0] === "." && file.code[1] !== "S" ? "Properties" : "—"))));
+    const empty = repo.kind === "svn" && file.code[0] === "." && file.code[1] !== "S" ? "Properties" : "—";
+    return fileRow(file, stats, this.repoRoot === repo.root && this.selectedFile === file.path, empty, t);
   }
 
   renderAllChanges(t) {
@@ -581,11 +820,13 @@ export default class Tmr extends View {
           .when(repo.kind === "git" || repo.kind === "svn", el => el.child(
             action("update-repository", "Update", t, (_event, cx) => this.runRepos("update", repo.root, cx),
               !this.busy && !this.loading))))
-        .child(h_flex().gap(8).items_center()
+        .child(h_flex().flex_wrap().gap(6).items_center()
           .child(div().flex_1().min_w(0).child(repositoryVersion(repo, t)))
           .when(repo.kind === "git" && Boolean(repo.expectedBranch), el => el.child(
             action("rebase-repository", "Rebase", t, (_event, cx) => this.runRepos("rebase", repo.root, cx),
-              !this.busy && !this.loading)))))
+              !this.busy && !this.loading)))
+          .when(repo.kind === "git" && !repo.error, el => el.child(
+            action("open-history", "History", t, (_event, cx) => this.openHistory(repo, cx), !this.busy)))))
       .child(div().flex_1().min_h(0).relative()
         .child(scroll("tmr-files/" + repo.root, list)))
       .when(files.length > FILE_LIMIT, el => el.child(message("Showing the first " + FILE_LIMIT + " of " + files.length + " changed files.", t)));
@@ -594,18 +835,9 @@ export default class Tmr extends View {
   renderPreview(repo, t) {
     if (!this.selectedFile) return message("Select a changed file to view its diff.", t);
     const modeKey = this.diffView ? "tmr.diffMode.expanded" : "tmr.diffMode.embedded";
-    const defaultMode = this.diffView ? "split" : "unified";
-    const preferredMode = shared(modeKey);
-    const mode = preferredMode === "unified" || preferredMode === "split" ? preferredMode : defaultMode;
+    const mode = diffMode(Boolean(this.diffView));
     const split = mode === "split";
-    const rows = this.preview ?? [];
-    const columns = Math.max(8, Math.floor(((this.diffWidth ?? 430) / 2 - DIFF_GUTTER_WIDTH - 42) / (DIFF_FONT_SIZE * 0.64)));
-    if (split && this.preview && this.splitPreview?.columns !== columns) {
-      this.splitPreview = { columns, rows: splitRows(rows, columns) };
-    }
-    const shown = split ? this.splitPreview?.rows ?? [] : rows;
-    const longLine = split ? 0 : rows.reduce((max, row) => Math.max(max, row.text.length), 0);
-    const diffWidth = split ? 0 : Math.max(240, Math.min(24000, longLine * DIFF_FONT_SIZE + 140));
+    const { shown, width } = diffLayout(this.preview, this, split);
     const id = "tmr-diff/" + mode;
     const selected = this.panel && repo.files?.find(file => file.path === this.selectedFile);
     return v_flex().id("tmr-diff-preview").size_full().min_h(0).min_w(0)
@@ -627,29 +859,8 @@ export default class Tmr extends View {
             this.clearPreview();
             cx.notify();
           })))))
-      .when(split, el => el.child(h_flex().flex_none().bg(t.raised).text_size(11).text_color(t.muted)
-        .child(div().flex_1().px(10).py(4).border_r(1).border_color(t.border).child("Before"))
-        .child(div().flex_1().px(10).py(4).child("After"))))
-      .child(!this.preview ? message("Loading diff…", t) : div().flex_1().min_h(0).min_w(0).relative().font_family(settings().font_family ?? "JetBrains Mono")
-        .child(div().id(id + "/horizontal").size_full().overflow_x_scrollbar()
-          .child(div().w_full().h_full().min_w(diffWidth)
-            .child(v_virtual_list(id, shown.length, DIFF_ROW_HEIGHT, i => String(i),
-              range => shown.slice(range.start, range.end).map(row => {
-                if (split && ("left" in row || "right" in row)) {
-                  return h_flex().w_full().h(DIFF_ROW_HEIGHT).text_size(DIFF_FONT_SIZE)
-                    .child(div().flex_1().min_w(0).overflow_hidden().border_r(1).border_color(t.border)
-                      .child(diffLine(row.left, "old", t)))
-                    .child(div().flex_1().min_w(0).overflow_hidden().child(diffLine(row.right, "new", t)));
-                }
-                if (row.kind === "delete" || row.kind === "add" || row.kind === "context") {
-                  return diffLine(row, "both", t).text_size(DIFF_FONT_SIZE);
-                }
-                return div().w_full().h(DIFF_ROW_HEIGHT).px(9).text_size(DIFF_FONT_SIZE).whitespace_nowrap()
-                  .when(row.kind === "section", el => el.font_semibold().bg(t.raised))
-                  .when(row.kind === "hunk", el => el.bg(t.raised))
-                  .text_color(row.kind === "hunk" ? t.accent : t.muted).child(row.text || " ");
-              })).size_full())))
-        .child(Scrollbar.vertical(id).viewport_from_layout().absolute().inset_0()));
+      .when(split, el => el.child(splitHeader(t)))
+      .child(!this.preview ? message("Loading diff…", t) : diffRows(id, shown, width, split, t));
   }
 
   renderScope(t, enabled) {
@@ -711,6 +922,7 @@ export default class Tmr extends View {
             this.showRepositories = !this.showRepositories;
             this.branchPicker = null;
             this.showUpdateReport = false;
+            this.history = null;
             cx.notify();
           }, !this.switching && !this.updateReport?.running))
           .child(div().flex_1().text_right().text_size(11).text_color(t.muted)
@@ -719,6 +931,7 @@ export default class Tmr extends View {
     const body = v_flex().flex_1().min_h(0).min_w(0);
     if (this.showUpdateReport) body.child(this.renderUpdateReport(t));
     else if (this.branchPicker && repo) body.child(this.renderBranchPicker(repo, t));
+    else if (this.history) body.child(this.renderHistory(t));
     else if (this.showRepositories || !this.manifestPath) {
       body.child(scroll("tmr-panel-repositories", this.renderRepositoryList(t, fileCount)));
     } else {
@@ -762,6 +975,7 @@ export default class Tmr extends View {
         .child(div().flex_1().h_full().min_w(0).min_h(0)
           .child(this.showUpdateReport ? this.renderUpdateReport(t)
             : this.branchPicker && repo ? this.renderBranchPicker(repo, t)
+              : this.history ? this.renderHistory(t)
               : repo || showAllChanges ? this.renderPreview(repo, t) : div())));
   }
 }

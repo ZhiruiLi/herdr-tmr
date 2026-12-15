@@ -1,6 +1,6 @@
 # TMR for Herdr Desktop
 
-Inspect, update, rebase, and switch Git branches across a [UGIT](https://ugit.qq.com/) TMR workspace in one Herdr tab.
+Inspect, update, rebase, and switch Git branches, and read a checkout's history, across a [UGIT](https://ugit.qq.com/) TMR workspace in one Herdr tab.
 
 The mod finds the nearest ancestor `tmr.yml` from the active Herdr space's folder and lists the entries in `projects`. Each path is resolved from the directory containing the manifest. The Git repository that holds the manifest is excluded. A project root declared in the manifest and an independently checked-out repository nested under that root are shown separately.
 
@@ -37,6 +37,14 @@ Select a Git repository and click **Rebase**, or use **Rebase all** or **Rebase 
 - A different branch first fetches the configured branch from its remote, then rebases the current branch onto that fetched branch, for example `origin/master`. The local configured branch is left where it is.
 
 The report shows each repository's result. A repository with uncommitted changes to tracked files is skipped, and the rebase never stashes local changes. A rebase that stops on conflicts is reported with the commands to continue or abort, and the repository stays in that state until you resolve it. Other local branches are not moved. A rewritten branch needs a force-push to update its remote counterpart.
+
+## History
+
+Select a Git repository and click **History**. The list shows the commits reachable from the checkout's `HEAD`, newest first, with the subject, short hash, author and date. **Load more** fetches older commits.
+
+Select a commit to see its author, full message and the files it changed with their status and added and removed line counts. A merge commit shows the files it brought in against its first parent. Select a file to read its diff in **Unified** or **Split**, the same modes as the working-tree preview. **Back** returns to the commit and then to the list, and **Close** returns to the repository.
+
+History reads the checkout as it is and never fetches. Opening branches, starting an update or rebase, or selecting a working-tree file closes the history.
 
 ## Requirements
 

@@ -307,6 +307,48 @@ export async function rebaseRepository(exec, repo, repos) {
   return rebaseGit(exec, repo, repos, branch, repo.expectedBranch);
 }
 
+const COMMIT = /^[0-9a-f]{40,64}$/i;
+
+export async function gitHistory(exec, repo, { skip = 0, limit = 200 } = {}) {
+  await assertGitRoot(exec, repo);
+  const text = await command(exec, repo, "git", [
+    ...GIT_READ, "log", "--max-count=" + limit, "--skip=" + skip, "--date=format-local:%Y-%m-%d %H:%M",
+    "--format=%H%x1f%h%x1f%an%x1f%ae%x1f%ad%x1f%s", "-z", "HEAD"
+  ]);
+  return text.split("\0").filter(Boolean).map(record => {
+    const [hash, short, author, email, date, subject] = record.split("\x1f");
+    return { hash, short, author, email, date, subject };
+  });
+}
+
+export async function gitCommit(exec, repo, hash) {
+  await assertGitRoot(exec, repo);
+  if (!COMMIT.test(hash)) throw new Error("Invalid commit");
+  const [meta, statuses, counts] = await Promise.all([
+    command(exec, repo, "git", [...GIT_READ, "show", "-s", "--format=%H%x1f%an%x1f%ae%x1f%ad%x1f%B", "--date=iso-strict", hash]),
+    command(exec, repo, "git", [...GIT_READ, "show", "--format=", "--name-status", "-z", "--no-renames", "--first-parent", hash]),
+    command(exec, repo, "git", [...GIT_READ, "show", "--format=", "--numstat", "-z", "--no-renames", "--first-parent", hash])
+  ]);
+  const [fullHash, author, email, date, message] = meta.split("\x1f");
+  const lineStats = new Map();
+  for (const row of counts.split("\0")) {
+    const fields = /^(\d+|-)\t(\d+|-)\t([\s\S]+)$/.exec(row);
+    if (fields) addStats(lineStats, fields[3], fields[1], fields[2]);
+  }
+  const entries = statuses.split("\0").filter(Boolean);
+  const files = [];
+  for (let index = 0; index + 1 < entries.length; index += 2) files.push({ code: entries[index], path: entries[index + 1] });
+  return { hash: fullHash, author, email, date, message: message.replace(/\n+$/, ""), files, lineStats };
+}
+
+export async function commitFileDiff(exec, repo, hash, file) {
+  await assertGitRoot(exec, repo);
+  if (!COMMIT.test(hash)) throw new Error("Invalid commit");
+  return command(exec, repo, "git", [
+    ...GIT_READ, "show", "--format=", "--no-ext-diff", "--no-textconv", "--no-color", "--first-parent", hash, "--", file
+  ]);
+}
+
 export function parseGitStatus(text) {
   const files = [];
   const branch = {};
