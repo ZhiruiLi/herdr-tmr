@@ -47,7 +47,7 @@ import { appConfig, treeMode } from "./ops.js";
 import { pick } from "./pick.js";
 import { welcome } from "./card.js";
 import { wanted } from "./sync-rule.js";
-import { ended, filesButton, goToTree, hidePanel, nvimPanes, ownPanes, panelState, parkedNvim, previewPane, showFiles } from "./panel.js";
+import { ended, filesButton, goToTree, hidePanel, nvimPanes, ownPanes, panelState, parkedNvim, previewPane, showFiles, unhideNvim } from "./panel.js";
 
 // How long a preview that went may wait for nvim in its place.
 const GRACE_MS = 1000;
@@ -90,7 +90,9 @@ export class Sync {
         if (verb === "pick") pick(place());
         else if (verb === "swap") await this.startSwap(tab, decodeURIComponent(command.split(":").slice(2).join(":")), cx);
         else if (verb === "reveal") await this.reveal(cx);
-        else if (verb === "toggle") await this.toggleTree(cx);
+        // The key: the Files button (the panel and the tab's nvim together).
+        // Named by its tab, as the tree sends it: the tree key.
+        else if (verb === "toggle") await (tab ? this.toggleTree(cx) : this.files(cx));
         else if (verb === "files") this.filesNvimOnly(cx);
         else if (verb === "uninstall") { this.leaving = true; filesButton(true); }
         else if (verb === "welcome") await welcome({ again: true });
@@ -421,8 +423,24 @@ export class Sync {
     return { preview: true };
   }
 
-  // The tree key in nvim: hide the tree when it shows (nvim stays and keeps
-  // the keyboard), else reveal.
+  // The Files button (alt-e): the panel and the tab's nvim open and close
+  // together, whichever changed last. A tab whose nvim is behind another
+  // pane's zoom shows nvim instead of closing a pane the person can't see.
+  // With `tree = "nvim"`, or a layout without the Files slot, the tab's nvim
+  // opens and closes alone.
+  async files(cx) {
+    const f = focused(), p = panelState(layout());
+    if (!f?.tab || this.busy) return;
+    if (!p || (await treeMode()) === "nvim") return this.filesNvimOnly(cx);
+    if (unhideNvim(f.tab)) {
+      if (!p.files) showFiles(p);
+      return;
+    }
+    if (p.files) hidePanel(p);
+    else showFiles(p);
+    cx.notify();
+  }
+
   // `tmr-nvim.files` (cmd-e with `tree = "nvim"`): the tab's nvim opened or
   // closed; no panel.
   filesNvimOnly(cx) {
@@ -432,6 +450,8 @@ export class Sync {
     this.act({ tab: f.tab, at: place(f), files: !nvimOpen, nvim: nvimOpen }, null, cx);
   }
 
+  // The tree key in nvim: hide the tree when it shows (nvim stays and keeps
+  // the keyboard), else reveal.
   async toggleTree(cx) {
     if ((await treeMode()) === "nvim") return;
     const f = focused(), p = panelState(layout());
