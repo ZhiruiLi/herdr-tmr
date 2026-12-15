@@ -3,6 +3,7 @@ import { parseXml } from "./vendor/xml.js";
 
 const GIT = ["--literal-pathspecs", "-c", "core.fsmonitor=false"];
 const GIT_READ = ["--no-optional-locks", ...GIT, "-c", "diff.autoRefreshIndex=false"];
+const GIT_DIFF = [...GIT_READ, "diff", "--no-ext-diff", "--no-textconv", "--no-color"];
 const LOCAL_REF = "refs/heads/";
 const REMOTE_REF = "refs/remotes/";
 const UPDATE_TIMEOUT = 600000;
@@ -301,24 +302,110 @@ export async function repoStatus(exec, repo) {
   throw new Error("Unsupported repository type: " + repo.kind);
 }
 
+function addStats(stats, path, added, removed) {
+  const previous = stats.get(path);
+  if (added === "-" || removed === "-") stats.set(path, { binary: true });
+  else if (!previous?.binary) {
+    stats.set(path, { added: (previous?.added ?? 0) + Number(added), removed: (previous?.removed ?? 0) + Number(removed) });
+  }
+}
+
+async function gitLineStats(exec, repo, files) {
+  const stats = new Map();
+  const tracked = files.filter(file => !file.untracked);
+  const args = [...GIT_DIFF, "--no-renames", "--numstat", "-z"];
+  const sections = await Promise.all([
+    tracked.some(file => file.code[0] !== ".") ? command(exec, repo, "git", [...args, "--cached", "--"]) : "",
+    tracked.some(file => file.code[1] !== ".") ? command(exec, repo, "git", [...args, "--"]) : ""
+  ]);
+  for (const section of sections) {
+    if (section && !section.endsWith("\0")) throw new Error("Incomplete Git line statistics");
+    for (const row of section.split("\0")) {
+      const fields = /^(\d+|-)\t(\d+|-)\t([\s\S]+)$/.exec(row);
+      if (fields) addStats(stats, fields[3], fields[1], fields[2]);
+    }
+  }
+  for (const file of files) if (file.code.includes("U") || file.code === "AA" || file.code === "DD") stats.delete(file.path);
+  return stats;
+}
+
+async function svnLineStats(exec, repo) {
+  const text = await command(exec, repo, "svn", [
+    "diff", "--internal-diff", "--ignore-properties", "--extensions", "-U0", ...SVN, "--", "."
+  ]);
+  if (text && !text.endsWith("\n")) throw new Error("Incomplete SVN line statistics");
+  const stats = new Map();
+  let path;
+  for (const line of text.split(/\r?\n/)) {
+    if (line.startsWith("Index: ")) {
+      path = line.slice(7).replaceAll("\\", "/");
+      addStats(stats, path, 0, 0);
+    } else if (path && line.startsWith("@@ ")) {
+      // With zero context, the old and new hunk lengths are the removed and added lines.
+      const hunk = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(line);
+      if (hunk) addStats(stats, path, hunk[2] ?? 1, hunk[1] ?? 1);
+    } else if (path && line.startsWith("svn:mime-type = ")) {
+      addStats(stats, path, "-", "-");
+    }
+  }
+  return stats;
+}
+
+async function readUntracked(read, repo, file) {
+  const path = file.path.replaceAll("\\", "/");
+  if (!path || absolutePath(path) || path.split("/").includes("..")) {
+    throw new Error("Invalid repository-relative file path");
+  }
+  return read(joinPath(repo.root, path));
+}
+
+function isBinaryText(text) {
+  return text.includes("\0") || text.includes("\uFFFD");
+}
+
+export async function repoLineStats(exec, read, repo, files, isCurrent) {
+  let stats = new Map();
+  try {
+    if (repo.kind === "git") stats = await gitLineStats(exec, repo, files);
+    else if (files.some(file => !file.untracked && file.code[0] !== ".")) stats = await svnLineStats(exec, repo);
+  } catch {
+    // Keep the status and diff available when line statistics cannot be collected.
+  }
+  for (const file of files) {
+    if (!file.untracked) continue;
+    if (!isCurrent()) break;
+    try {
+      const text = await readUntracked(read, repo, file);
+      if (text === null) continue;
+      const path = repo.kind === "svn" ? file.path.replaceAll("\\", "/") : file.path;
+      if (isBinaryText(text)) addStats(stats, path, "-", "-");
+      else {
+        let lines = Number(text.length > 0 && !text.endsWith("\n"));
+        for (let cursor = text.indexOf("\n"); cursor !== -1; cursor = text.indexOf("\n", cursor + 1)) lines++;
+        addStats(stats, path, lines, 0);
+      }
+    } catch {
+      // Missing files, unversioned directories and oversized reads have no text counts.
+    }
+  }
+  return stats;
+}
+
 export async function fileDiff(exec, read, repo, file) {
   if (file.untracked) {
-    if (!file.path || absolutePath(file.path) || file.path.split("/").includes("..")) {
-      throw new Error("Invalid repository-relative file path");
-    }
-    const text = await read(joinPath(repo.root, file.path));
-    if (text === null || text.includes("\0") || text.includes("\uFFFD")) {
-      return "No text preview for this file.";
-    }
-    return text ? text.replace(/\r?\n$/, "").split(/\r?\n/).map(line => "+" + line).join("\n") : "Empty file";
+    const text = await readUntracked(read, repo, file);
+    if (text === null || isBinaryText(text)) return "No text preview for this file.";
+    if (!text) return "Empty file";
+    const lines = text.replace(/\r?\n$/, "").split(/\r?\n/);
+    return "Untracked\n@@ -0,0 +1," + lines.length + " @@\n" + lines.map(line => "+" + line).join("\n");
   }
   if (repo.kind === "svn") {
-    return command(exec, repo, "svn", ["diff", "--internal-diff", "--depth", "empty", ...SVN, "--", file.path]);
+    return command(exec, repo, "svn", ["diff", "--internal-diff", "--depth", "empty", ...SVN, "--",
+      file.path.includes("@") ? file.path + "@" : file.path]);
   }
-  const args = [...GIT_READ, "diff", "--no-ext-diff", "--no-textconv", "--no-color"];
   const sections = await Promise.all([
-    file.code[0] !== "." ? command(exec, repo, "git", [...args, "--cached", "--", file.path]) : "",
-    file.code[1] !== "." ? command(exec, repo, "git", [...args, "--", file.path]) : ""
+    file.code[0] !== "." ? command(exec, repo, "git", [...GIT_DIFF, "--cached", "--", file.path]) : "",
+    file.code[1] !== "." ? command(exec, repo, "git", [...GIT_DIFF, "--", file.path]) : ""
   ]);
   return sections.map((text, index) => text && (index === 0 ? "Staged\n" : "Working tree\n") + text)
     .filter(Boolean).join("\n");

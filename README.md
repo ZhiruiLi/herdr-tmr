@@ -4,7 +4,9 @@ Inspect, update, and switch Git branches across a [UGIT](https://ugit.qq.com/) T
 
 The mod finds the nearest ancestor `tmr.yml` from the active Herdr space's folder and lists the entries in `projects`. Each path is resolved from the directory containing the manifest. The Git repository that holds the manifest is excluded. A project root declared in the manifest and an independently checked-out repository nested under that root are shown separately.
 
-Select **All changes** at the top of the sidebar to see the changed files in the current scope, grouped by repository. The sidebar shows the total changed-file count. Click a file to see its diff with the repository path in the heading. Select a repository in the sidebar to see its own files, Git branch and ahead/behind counts against the locally known upstream, SVN working-copy root revision, or status error. Git previews show staged and working-tree changes separately. Use **Refresh** for an immediate scan. The visible tab also refreshes while the Herdr window is focused.
+Select **All changes** at the top of the sidebar to see the changed files in the current scope, grouped by repository. File rows show their status and added and removed line counts. **Binary** marks detected binary changes, **Properties** marks SVN property-only edits, and **—** means counts are unavailable. Git counts combine staged and working-tree edits. Select a repository in the sidebar to see its own files, Git branch and ahead/behind counts against the locally known upstream, SVN working-copy root revision, or status error. Use **Refresh** for an immediate scan. The visible tab also refreshes while the Herdr window is focused.
+
+Click a file to see its diff. **Unified** shows the changes in one column with old and new line numbers. **Split** aligns old and new content in two columns and wraps long lines. TMR remembers the chosen view. Git keeps the staged and working-tree patches in separate sections in both views.
 
 ## Choose the repository scope
 
@@ -52,7 +54,7 @@ Open a Herdr space in the workspace. Press **Ctrl+Shift+P**, search for **TMR**,
 
 ### Add TMR to the top-right toolbar
 
-Click **TMR** beside **Files** and **Changes** to open or close the right panel without switching tabs. The panel follows the active space and opens on **All changes**. Click a file to see its diff below the list, or use **Repositories** to select an individual checkout and access **Branches…** and **Update**.
+Click **TMR** beside **Files** and **Changes** to open or close the right panel without switching tabs. The panel follows the active space and opens on **All changes**. Click a file to see its diff on the right of the full-height file list. Use **Expand** for a larger preview. A narrow panel opens the larger preview directly. Use **Repositories** to select an individual checkout and access **Branches…** and **Update**.
 
 With the mod installed and Herdr running, run the following from the clone in PowerShell. If you are using the built-in **Herdr** layout, duplicate it first using **Duplicate layout** in the command palette.
 
@@ -60,7 +62,7 @@ With the mod installed and Herdr running, run the following from the clone in Po
 .\Install-Panel.ps1
 ```
 
-The script adds TMR to the active custom Herdr layout using a copy of the built-in toolbar mod and prints the backup path for the original layout. Use `-Layout <name>` to choose another compatible custom layout. The toolbar integration is verified on Herdr Desktop 0.1.21. Restore the layout from the printed backup to remove its TMR button.
+The script adds TMR to the active custom Herdr layout using a copy of the built-in toolbar mod and prints the backup path for the original layout. Use `-Layout <name>` to choose another compatible custom layout. Run the script again after updating an existing toolbar installation to enable the wider TMR panel. The toolbar integration is verified on Herdr Desktop 0.1.21. Restore the layout from the printed backup to remove its TMR button.
 
 If upgrading from **TMR Changes**, reopen its tabs through **TMR**, update any custom layout references to use `tmr`, and move the old `mods/tmr-changes` folder out of the mods directory.
 

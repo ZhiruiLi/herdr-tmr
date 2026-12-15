@@ -71,6 +71,29 @@ const enabled = [...(shared("workspace.panels") ?? ["files", "changes"])];
 '@
 $source = Replace-Once $source '(enabled.includes("changes") ? 86 : 0);' '(enabled.includes("changes") ? 86 : 0) + (enabled.includes("tmr") ? 62 : 0);'
 $source = Replace-Once $source 'panel === "files" || panel === "changes"' 'panel === "files" || panel === "changes" || panel === "tmr"'
+$source = Replace-Once $source '  showPanel(value, cx) {' @'
+  resizeTmrPanel(value, panel) {
+    if (!panel) return;
+    const width = panel.size?.px;
+    const key = "tmr/previous-panel-width/" + shared("layout");
+    const previous = Number(localStorage.getItem(key));
+    if (value === "tmr" && width > 0 && width < 720 && (panel.max ?? 720) >= 720 && !previous) {
+      localStorage.setItem(key, String(width));
+      run("layout.resize", { id: "panel", px: 720 });
+    } else if (value !== "tmr" && previous > 0) {
+      localStorage.removeItem(key);
+      if (width !== previous) run("layout.resize", { id: "panel", px: previous });
+    }
+  }
+
+  showPanel(value, cx) {
+    this.resizeTmrPanel(value, findNode(layout(), "panel"));
+'@
+$source = Replace-Once $source '    this.pending = null;
+    // Keep choices for panels available in a different composition.' '    this.pending = null;
+    if (!checking() && (now === "tmr") !== this.tmrPanelShown) this.resizeTmrPanel(now, panel);
+    this.tmrPanelShown = now === "tmr";
+    // Keep choices for panels available in a different composition.'
 $changesButton = '.when(panelIcons && enabled.includes("changes"), el => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg")))'
 $tmrButton = '.when(panelIcons && enabled.includes("tmr"), el => el.child(panelButton("tmr", "TMR", "mods/workspace-chrome/layers.svg")))'
 $source = Replace-Once $source $changesButton "$changesButton`n        $tmrButton"
