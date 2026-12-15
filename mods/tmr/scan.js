@@ -30,6 +30,15 @@ function joinPath(parent, child) {
   return parent.endsWith("/") ? parent + child : parent + "/" + child;
 }
 
+export function reposInDirectory(repos, directory) {
+  const root = pathKey(directory);
+  const prefix = joinPath(root, "");
+  return repos.filter(repo => {
+    const checkout = pathKey(repo.root);
+    return checkout === root || checkout.startsWith(prefix);
+  });
+}
+
 function parentPath(path) {
   if (/^(?:\/|[a-z]:\/?|\/\/[^/]+\/[^/]+)$/i.test(path)) return null;
   const index = path.lastIndexOf("/");

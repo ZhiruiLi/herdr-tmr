@@ -6,6 +6,10 @@ The mod finds the nearest ancestor `tmr.yml` from the active Herdr space's folde
 
 Select a repository to see its changed files, then select a file to see its diff. The list shows Git branches and ahead/behind counts against the locally known upstream, SVN working-copy root revisions, and per-repository errors. Git previews show staged and working-tree changes separately. Use **Refresh** for an immediate scan. The visible tab also refreshes while the Herdr window is focused.
 
+## Choose the repository scope
+
+**All repositories** shows the full TMR manifest. Choose **Current directory** to show only repositories rooted at or below the space's folder. With the space at `Shell/Proj`, the scope includes `Shell/Proj` and its declared nested checkouts. A sibling such as `Shell/Engine` is outside that scope. TMR remembers the choice for each space and still finds the manifest by searching upward.
+
 ## Switch a branch
 
 Select a Git repository, click **Branches…**, and filter by branch name. Choose a local branch and click **Switch**. For an already-fetched remote-tracking branch, **Track and switch** creates its local tracking branch. If that local branch already exists, select it in the list.
@@ -14,7 +18,7 @@ Switching applies to the selected Git checkout. Git preserves compatible local c
 
 ## Update checkouts
 
-Select a repository and click **Update**, or click **Update all** in the header to process all entries in the current TMR manifest. The report shows progress and each repository's result. A failure or skip leaves the other repositories in the batch eligible to update. **Refresh** rereads local status.
+Select a repository and click **Update**. Use **Update all** to update the whole manifest, or **Update in scope** to update the repositories in **Current directory**. The report shows progress and each repository's result. A failure or skip leaves the other repositories in the batch eligible to update. **Refresh** rereads local status.
 
 - **Git** fetches the current branch's configured upstream and fast-forwards where possible. Branches without an upstream and detached checkouts are skipped. Divergence, overlapping local edits, and changes targeting nested TMR checkouts are reported.
 - **SVN** updates the current working copy, excludes externals, and leaves conflicts for manual resolution. An SVN checkout containing another manifest checkout is skipped to protect the nested checkout.

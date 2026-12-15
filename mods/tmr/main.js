@@ -1,7 +1,7 @@
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, Scrollbar, v_virtual_list } from "gpui-base";
 import { checking, exec, focused, panes, props, readTextFile, settings, spaces, theme, window } from "herdr";
-import { fileDiff, findManifest, gitBranches, readProjects, repoStatus, switchGitBranch, updateRepository } from "./scan.js";
+import { fileDiff, findManifest, gitBranches, readProjects, reposInDirectory, repoStatus, switchGitBranch, updateRepository } from "./scan.js";
 
 const REFRESH_INTERVAL = 30000;
 const STATUS_WORKERS = 3;
@@ -15,10 +15,10 @@ function errorMessage(error) {
   return error?.message || String(error);
 }
 
-function action(id, label, t, onClick, enabled = true) {
+function action(id, label, t, onClick, enabled = true, selected = false) {
   return div().id(id).flex_none().px(9).py(4).rounded(5).text_size(12)
-    .bg(t.raised).text_color(enabled ? t.foreground : t.dim)
-    .when(enabled, el => el.hover(style => style.bg(t.hover)).cursor_pointer().on_click(onClick))
+    .bg(selected ? t.selected : t.raised).text_color(selected ? t.accent : enabled ? t.foreground : t.dim)
+    .when(enabled && !selected, el => el.hover(style => style.bg(t.hover)).cursor_pointer().on_click(onClick))
     .child(label);
 }
 
@@ -42,6 +42,7 @@ function previewLines(text) {
 export default class Tmr extends View {
   init(_props, cx) {
     this.results = [];
+    this.manifestRepos = [];
     this.nextRefresh = 0;
     if (checking()) return;
     const paneId = props()?.pane;
@@ -49,6 +50,8 @@ export default class Tmr extends View {
     const space = spaces().find(space => pane ? space.tabs.some(tab => tab.id === pane.tab) : space.active);
     this.spaceId = space?.id;
     this.tabId = pane?.tab ?? space?.tabs.find(tab => tab.active)?.id;
+    this.scopeStorageKey = this.spaceId ? "repository-scope/" + this.spaceId : null;
+    this.currentDirectoryOnly = Boolean(this.scopeStorageKey && localStorage.getItem(this.scopeStorageKey) === "directory");
     this.refresh(cx);
     cx.timer.every(2000, cx => {
       if (window()?.active === false || window()?.visible === false || !this.visible()) return;
@@ -63,6 +66,14 @@ export default class Tmr extends View {
 
   get busy() {
     return this.switching || this.updateReport?.running || activeWrites.has(this.manifestPath?.toLowerCase());
+  }
+
+  setDirectoryScope(currentDirectoryOnly, cx) {
+    if (this.busy || this.loading || !this.manifestPath || this.currentDirectoryOnly === currentDirectoryOnly) return;
+    this.currentDirectoryOnly = currentDirectoryOnly;
+    if (this.scopeStorageKey) localStorage.setItem(this.scopeStorageKey, currentDirectoryOnly ? "directory" : "all");
+    this.showUpdateReport = false;
+    this.refresh(cx);
   }
 
   refresh(cx) {
@@ -90,6 +101,7 @@ export default class Tmr extends View {
         const manifest = await findManifest(start, readTextFile);
         if (!manifest) {
           this.results = [];
+          this.manifestRepos = [];
           this.manifestPath = "";
           this.selectRepo(null);
           this.note = "No tmr.yml found above " + start;
@@ -97,8 +109,11 @@ export default class Tmr extends View {
         }
         this.manifestPath = manifest.path;
         this.manifestDirectory = manifest.directory;
+        this.workspaceDirectory = start;
+        this.manifestRepos = manifest.repos;
         const previous = new Map(this.results.map(repo => [repo.root, repo]));
-        const repos = manifest.repos.map(repo => {
+        const scoped = this.currentDirectoryOnly ? reposInDirectory(manifest.repos, start) : manifest.repos;
+        const repos = scoped.map(repo => {
           const old = previous.get(repo.root);
           return { ...(old?.kind === repo.kind ? old : {}), ...repo, pending: true };
         });
@@ -131,6 +146,7 @@ export default class Tmr extends View {
         }
       } catch (error) {
         this.results = [];
+        this.manifestRepos = [];
         this.manifestPath = "";
         this.selectRepo(null);
         this.note = errorMessage(error);
@@ -186,7 +202,7 @@ export default class Tmr extends View {
     cx.notify();
     cx.spawn(async cx => {
       try {
-        await switchGitBranch(exec, repo, branch, this.results).finally(() => activeWrites.delete(key));
+        await switchGitBranch(exec, repo, branch, this.manifestRepos).finally(() => activeWrites.delete(key));
       } catch (error) {
         picker.switchError = errorMessage(error);
       } finally {
@@ -201,6 +217,7 @@ export default class Tmr extends View {
     if (this.loading || this.busy || !this.manifestPath || !this.results.length) return;
     const manifestPath = this.manifestPath;
     const manifestDirectory = this.manifestDirectory;
+    const scopeDirectory = this.currentDirectoryOnly ? this.workspaceDirectory : null;
     const key = manifestPath.toLowerCase();
     const report = { running: true, rows: [], total: 0 };
     this.updateReport = report;
@@ -213,8 +230,10 @@ export default class Tmr extends View {
         const text = await readTextFile(manifestPath);
         if (text === null) throw new Error("The TMR manifest is missing.");
         const repos = readProjects(manifestDirectory, text);
-        const targets = repoRoot ? repos.filter(repo => repo.root === repoRoot) : repos;
-        if (!targets.length) throw new Error(repoRoot ? "The selected repository is no longer in tmr.yml." : "No repositories in tmr.yml.");
+        const scope = scopeDirectory ? reposInDirectory(repos, scopeDirectory) : repos;
+        const targets = repoRoot ? scope.filter(repo => repo.root === repoRoot) : scope;
+        if (!targets.length) throw new Error(repoRoot ? "The selected repository is no longer in scope."
+          : scopeDirectory ? "No TMR repositories in the current directory." : "No repositories in tmr.yml.");
         report.total = targets.length;
         for (const repo of targets) {
           const row = { root: repo.root, label: repo.label, state: "Updating…", detail: "" };
@@ -316,7 +335,11 @@ export default class Tmr extends View {
   }
 
   renderRepositoryList(t) {
-    if (!this.results.length) return message(this.note || (this.loading ? "Reading tmr.yml…" : "No repositories in tmr.yml."), t);
+    if (!this.results.length) {
+      const empty = this.currentDirectoryOnly && this.manifestPath
+        ? "No TMR repositories in the current directory." : "No repositories in tmr.yml.";
+      return message(this.note || (this.loading ? "Reading tmr.yml…" : empty), t);
+    }
     return v_flex().p(5).children(this.results.map(repo => {
       const count = repo.files?.length ?? 0;
       const state = repo.error ? "Error" : repo.files ? String(count) : repo.pending ? "…" : "—";
@@ -389,16 +412,22 @@ export default class Tmr extends View {
     const t = theme();
     const repo = this.results.find(repo => repo.root === this.repoRoot);
     const changed = this.results.filter(repo => repo.files?.length).length;
+    const scopeEnabled = Boolean(this.manifestPath && !this.loading && !this.busy);
     return v_flex().id("tmr").size_full().min_h(0).min_w(0).overflow_hidden()
       .bg(t.background).text_color(t.foreground).text_size(13)
       .child(h_flex().flex_none().h(43).px(10).gap(12).items_center().border_b(1).border_color(t.border)
         .child(div().flex_none().font_semibold().child("TMR"))
         .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.muted).child(this.manifestPath ?? ""))
-        .when(this.results.length > 0, el => el.child(div().flex_none().text_size(11).text_color(t.muted)
+        .when(Boolean(this.manifestPath), el => el.child(h_flex().gap(3).flex_none()
+          .child(action("tmr-scope-all", "All repositories", t, (_event, cx) => this.setDirectoryScope(false, cx),
+            scopeEnabled, !this.currentDirectoryOnly))
+          .child(action("tmr-scope-directory", "Current directory", t, (_event, cx) => this.setDirectoryScope(true, cx),
+            scopeEnabled, this.currentDirectoryOnly))))
+        .when(Boolean(this.manifestPath), el => el.child(div().flex_none().text_size(11).text_color(t.muted)
           .child(changed + " changed / " + this.results.length + " repos")))
         .child(action("tmr-refresh", this.loading ? "Refreshing…" : "Refresh", t,
           (_event, cx) => this.refresh(cx), !this.loading && !this.busy))
-        .child(action("tmr-update-all", this.updateReport?.running ? "Updating…" : "Update all", t,
+        .child(action("tmr-update-all", this.updateReport?.running ? "Updating…" : this.currentDirectoryOnly ? "Update in scope" : "Update all", t,
           (_event, cx) => this.updateRepos(null, cx), !this.loading && !this.busy && this.results.length > 0)))
       .child(h_flex().flex_1().min_h(0).min_w(0)
         .child(div().w(226).flex_none().h_full().min_h(0).border_r(1).border_color(t.border)
