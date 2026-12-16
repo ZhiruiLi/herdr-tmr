@@ -93,17 +93,17 @@ Both installer scripts add a floating block that keeps a copy of `tmr-nvim` list
 - **toggle** opens or closes the Files panel and the tab's Neovim together. A parked Neovim keeps running, so its buffers come back with the next toggle.
 - **pick** opens a dialog listing the files the tab's agent worked on, from the log the agent keeps, then the Git changes no log names, then the paths on its screen. Typing searches the files in scope. In a TMR workspace that is the files of each Git project under the tab's folder, with the TMR shell repository left out and SVN projects not read yet. In a Git repository it is that repository, and in a folder that is in no repository it is the folder's files. The dialog's header says which of the three it is. Enter or a click opens the file in Neovim at the line the agent touched.
 - **reveal** shows the Files panel and gives the tree the keyboard on the file Neovim has open.
-- **compose** opens a Neovim buffer of its own to write a message to the agent, as [Compose a message](#compose-a-message) describes.
+- **compose** opens a Neovim buffer of its own to write a message for the terminal you are in, as [Compose a message](#compose-a-message) describes.
 
 Inside Neovim, the mod's Lua plugin maps `<leader>e` to **toggle** and `<leader>E` to **reveal**, and adds code annotations: `<leader>ac` comment, `<leader>al` list, `<leader>as` paste into the agent, `<leader>aS` send and submit, `<leader>ai` reference a line at the agent's cursor (`:Tmr comment|list|send|submit|ref`). The tab's Neovim loads the plugin by itself. For a Neovim you start yourself, add `vim.opt.runtimepath:append(vim.fn.expand("~/.config/herdr-app/mods/tmr-nvim/nvim"))` to your configuration.
 
 ## Compose a message
 
-**alt-i**, bound to `tmr-nvim.compose`, opens a Neovim buffer of its own beside the tab, to write a message to the agent you are talking to instead of typing it in the agent's input line. The buffer's status line says how to finish it: `:wq` sends what you wrote to the agent and submits it with Enter, and `:q!` cancels. Quitting a buffer you never wrote cancels as well, and so does quitting one with unsaved changes. The pane closes when Neovim exits, and the agent's pane gets the keyboard back.
+**alt-i**, bound to `tmr-nvim.compose`, opens a Neovim buffer of its own beside the tab, to write a message for the terminal you are working in instead of typing it in that terminal's input line. The terminal can be an agent or any other program, such as a shell. The buffer's status line says how to finish it: `:wq` pastes what you wrote into that terminal and submits it with Enter, and `:q!` cancels. Quitting a buffer you never wrote cancels as well, and so does quitting one with unsaved changes. The pane closes when Neovim exits, and that terminal's pane gets the keyboard back.
 
-The message goes to the agent whose pane the key was pressed in, or, from the Files panel or the tab's Neovim, to the tab's only agent. With two agents in the tab and neither focused, TMR asks you to focus the one you mean.
+The message goes to the terminal whose pane the key was pressed in. From the Files panel or the tab's Neovim it goes to the tab's only agent, or, with no agent there, to the tab's only terminal. With several and none of them focused, TMR asks you to focus the one you mean. The tab's own Neovim and a compose buffer are never the target.
 
-Herdr will not answer a dialog for you. An agent waiting on a permission decision or another prompt refuses the send, and the message then stays in its file, whose path the error gives.
+Herdr will not answer a dialog for you. A program waiting on a prompt, such as an agent on a permission decision, refuses the send, and the message then stays in its file, whose path the error gives.
 
 ## The Files panel
 

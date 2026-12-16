@@ -27,17 +27,25 @@ const LABEL = "tmr-nvim.compose";
 // The compose buffer open in each tab.
 const sessions = new Map();
 
-// The agent a message goes to: the one whose pane the key was pressed in,
-// else the one the focused pane shows, else the tab's only agent. Two agents
-// in the tab and none of them focused is ambiguous, and nothing is sent.
+// The terminals the mod runs itself: the tab's editor and a compose buffer
+// are never the one a message goes to.
+const OURS = ["tmr-nvim.sidebar", "tmr-nvim.tab", "tmr-nvim.compose"];
+
+// The terminal a message goes to, an agent or any other program: the one whose
+// pane the key was pressed in, else the one the focused pane shows, else the
+// tab's only agent, else the tab's only terminal. A tab with several of them
+// and none focused is ambiguous, and nothing is sent.
 function targetOf(at) {
-  const known = agents();
-  const isAgent = (address) => Boolean(address) && known.some((agent) => agent.address === address);
+  const live = terminals().filter((t) => t.state === "live" && !OURS.some((label) => t.labels?.[label]));
+  const isLive = (address) => Boolean(address) && live.some((t) => t.address === address);
   const here = focused();
   for (const address of [at?.terminal, here?.agent, here?.terminal, here?.shown]) {
-    if (isAgent(address)) return address;
+    if (isLive(address)) return address;
   }
-  const inTab = known.filter((agent) => agent.tab === at?.tab);
+  const inTab = live.filter((t) => t.labels?.["herdr.tab"] === at?.tab
+    || panes().some((p) => p.tab === at?.tab && p.terminal === t.address));
+  const agentsInTab = inTab.filter((t) => agents().some((agent) => agent.address === t.address));
+  if (agentsInTab.length === 1) return agentsInTab[0].address;
   return inTab.length === 1 ? inTab[0].address : null;
 }
 
@@ -92,7 +100,7 @@ export async function compose(at, cx) {
   if (sessions.has(tab)) return notify({ title: "tmr-nvim", body: "A compose buffer is already open in this tab.", level: "warning" });
 
   const target = targetOf(at);
-  if (!target) return notify({ title: "tmr-nvim", body: "Focus the agent you want to write to.", level: "warning" });
+  if (!target) return notify({ title: "tmr-nvim", body: "Focus the terminal you want to write to.", level: "warning" });
 
   const config = await settings();
   const nvim = await usableNvim(config);
