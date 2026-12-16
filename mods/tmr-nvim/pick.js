@@ -6,9 +6,7 @@
 
 import { div } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState } from "gpui-base";
-import { closeOverlay, home, notify, openOverlay, props, theme } from "herdr";
-import { openCard } from "./card.js";
-import { open } from "./nvim.js";
+import { closeOverlay, home, notify, openOverlay, props, run, theme } from "herdr";
 import { appConfig } from "./ops.js";
 import { canonical, relative, tilde } from "./path.js";
 import { fuzzy, gather, repoFiles } from "./picker.js";
@@ -138,15 +136,11 @@ export class Picker {
 
   open(row, cx) {
     if (!row) return;
+    // The dialog closes first, then the controller opens the file in the
+    // tab's nvim: a copy that stays does the work, and the editor takes the
+    // keyboard once the dialog is gone.
     closeOverlay(props().overlay);
-    cx.spawn(async (cx) => {
-      try {
-        const made = await open(this.tab, { path: row.path, line: row.line ?? null }, cx);
-        if (made?.missing) openCard({ kind: "nvim", ...made.missing });
-      } catch (error) {
-        notify({ title: "tmr-nvim", body: String(error?.message ?? error), level: "error" });
-      }
-    });
+    run(`tmr-nvim.open:${this.tab}:${encodeURIComponent(row.path)}:${row.line ?? ""}`);
   }
 
   key(e, cx) {

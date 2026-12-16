@@ -220,7 +220,7 @@ function argvOf(config, tab, address, folder, path) {
 }
 
 // The tab has no nvim: start one beside its panes, label it, widen it.
-async function start(tab, { folder, path, line, column, cx, config, nvim }) {
+async function start(tab, { folder, path, line, column, focus = true, cx, config, nvim }) {
   const anchor = await anchorPane(tab);
   if (!anchor) throw new Error("The tab has no pane to open Neovim beside.");
   await makeCache();
@@ -234,7 +234,7 @@ async function start(tab, { folder, path, line, column, cx, config, nvim }) {
   await hc(["label", made.terminal, `${SIDEBAR}=${tab}`, `${TAB}=${tab}`, `${ADDR}=${address}`]);
   await sleep(cx, 200);
   if (!isLive(made.terminal)) throw new Error("Neovim exited as it started.");
-  await show(made, cx);
+  if (focus) await show(made, cx);
   if (config.widen > 0) run("pane.resize", { direction: "left", pane: made.pane, px: config.widen });
   if (path && Number.isInteger(line) && line > 0) {
     await send(nvim, address, cursorExpr(line, column), { retryMs: LISTEN_MS, cx });
@@ -244,7 +244,7 @@ async function start(tab, { folder, path, line, column, cx, config, nvim }) {
 
 // The tab's nvim is running: bring it back into a pane if it was parked, then
 // open the file in it.
-async function reuse(tab, terminal, { path, line, column, cx, config, nvim }) {
+async function reuse(tab, terminal, { path, line, column, focus = true, cx, config, nvim }) {
   const address = terminal.labels?.[ADDR] ?? listenAddress(tab);
   await hc(["label", terminal.address, `${SIDEBAR}=${tab}`, `${TAB}=${tab}`, `${ADDR}=${address}`]);
   let pane = paneOf(terminal.address);
@@ -252,10 +252,10 @@ async function reuse(tab, terminal, { path, line, column, cx, config, nvim }) {
     run("terminal.keep", { terminal: terminal.address, place: beside(config) });
     await until(() => (pane = paneOf(terminal.address)), SHOW_MS, cx);
     if (!pane) throw new Error("Neovim is running but could not be shown in this tab.");
-    await show(pane, cx);
+    if (focus) await show(pane, cx);
     if (config.widen > 0) run("pane.resize", { direction: "left", pane: pane.pane, px: config.widen });
   } else {
-    await show(pane, cx);
+    if (focus) await show(pane, cx);
   }
   if (path) await send(nvim, address, openExpr(path, line, column), { cx });
   return { terminal: terminal.address, pane: pane.pane };
@@ -305,15 +305,18 @@ export async function currentState(tab) {
 
 // Opens `path` (with a line and column) in the tab's nvim, starting it if the
 // tab has none. Resolves with {terminal, pane}, or {missing} when there is no
-// usable Neovim (the caller offers to install one).
-export async function open(tab, { path = null, line = null, column = null } = {}, cx) {
+// usable Neovim (the caller offers to install one). `focus: false` leaves the
+// keyboard alone, for a caller that closes an overlay first and focuses the
+// pane itself (a dialog hands the keyboard back to the pane it was opened
+// over when it goes).
+export async function open(tab, { path = null, line = null, column = null, focus = true } = {}, cx) {
   const config = await settings();
   const missing = await nvimMissing(config);
   if (missing) return { missing };
   const nvim = (await nvimBinary(config)).bin;
   const terminal = terminalOf(tab);
-  if (terminal) return reuse(tab, terminal, { path, line, column, cx, config, nvim });
-  return start(tab, { folder: await folderOf(tabCwd(tab)), path, line, column, cx, config, nvim });
+  if (terminal) return reuse(tab, terminal, { path, line, column, focus, cx, config, nvim });
+  return start(tab, { folder: await folderOf(tabCwd(tab)), path, line, column, focus, cx, config, nvim });
 }
 
 // Ends the tab's nvim.

@@ -43,7 +43,12 @@ export async function stage(file) {
 }
 
 export async function makeCache() {
-  await fs.mkdir(CACHE(), { recursive: true });
+  try {
+    await fs.mkdir(CACHE(), { recursive: true });
+  } catch {
+    // The mod's own fs may refuse a folder it did not make; the script does not.
+    await script("mkdir", [CACHE()]).catch(() => {});
+  }
   return CACHE();
 }
 

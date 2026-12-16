@@ -42,10 +42,10 @@
 import { focused, layout, nextCommand, notify, panes, readTextFile, run, setShared, shared, spaces, terminals } from "herdr";
 import { makeCache } from "./host.js";
 import { nvim, place } from "./lib.js";
-import { requestPath } from "./nvim.js";
+import { open, requestPath } from "./nvim.js";
 import { appConfig, treeMode } from "./ops.js";
 import { pick } from "./pick.js";
-import { welcome } from "./card.js";
+import { openCard, welcome } from "./card.js";
 import { wanted } from "./sync-rule.js";
 import { ended, filesButton, goToTree, hidePanel, nvimPanes, ownPanes, panelState, parkedNvim, previewPane, showFiles, unhideNvim } from "./panel.js";
 
@@ -86,7 +86,7 @@ export class Sync {
         // window's), never for one the person has left meanwhile. A swap
         // names its tab and may be for any (`open --tab` of an image).
         const [verb, tab] = command.split(":");
-        if (tab && verb !== "swap" && focused()?.tab !== tab) continue;
+        if (tab && verb !== "swap" && verb !== "open" && focused()?.tab !== tab) continue;
         if (verb === "pick") pick(place());
         else if (verb === "swap") await this.startSwap(tab, decodeURIComponent(command.split(":").slice(2).join(":")), cx);
         else if (verb === "reveal") await this.reveal(cx);
@@ -94,6 +94,8 @@ export class Sync {
         // Named by its tab, as the tree sends it: the tree key.
         else if (verb === "toggle") await (tab ? this.toggleTree(cx) : this.files(cx));
         else if (verb === "files") this.filesNvimOnly(cx);
+        // The picker chose a file: `open:<tab>:<path>:<line>`.
+        else if (verb === "open") await this.openFile(tab, command.split(":").slice(2), cx);
         else if (verb === "uninstall") { this.leaving = true; filesButton(true); }
         else if (verb === "welcome") await welcome({ again: true });
       }
@@ -439,6 +441,21 @@ export class Sync {
     if (p.files) hidePanel(p);
     else showFiles(p);
     cx.notify();
+  }
+
+  // The picker's choice: the file in the tab's nvim, at the line the agent
+  // touched. The picker closes itself first, so the work is done here, by a
+  // copy that stays.
+  async openFile(tab, parts, cx) {
+    const line = Number(parts.at(-1)) || null;
+    const path = decodeURIComponent(parts.slice(0, -1).join(":"));
+    if (!tab || !path) return;
+    try {
+      const made = await open(tab, { path, line }, cx);
+      if (made?.missing) openCard({ kind: "nvim", ...made.missing });
+    } catch (e) {
+      notify({ title: "tmr-nvim", body: String(e?.message ?? e), level: "error" });
+    }
   }
 
   // `tmr-nvim.files` (cmd-e with `tree = "nvim"`): the tab's nvim opened or

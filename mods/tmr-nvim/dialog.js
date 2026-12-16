@@ -35,15 +35,18 @@ export class Dialog {
     const value = this.input ? this.input.value() : "";
     if (this.input && !value.trim()) return this.close();
     const request = requestFor(d.action, value);
-    this.close();
     const outside = pathsOf(request).filter((p) => !inside(p, d.place.cwd));
     if (outside.length && !request.outside) {
+      this.close();
       return openDialog({ kind: "confirm", place: d.place, title: "Outside this tab's folder",
         detail: `${outside.join(", ")} is outside ${d.place.cwd}. Do it anyway?`,
         action: { type: "request", request: { ...request, outside: true } } });
     }
+    // The operation runs before the dialog closes: a copy that is gone cannot
+    // finish what it started.
     cx.spawn(async (cx) => {
       const result = await fsOp(d.place, request, { cx });
+      this.close();
       if (!result) return;
       // Outside the tab's folder as the file system resolves it (a symlink
       // in it to elsewhere, which the path alone doesn't show): ask first.

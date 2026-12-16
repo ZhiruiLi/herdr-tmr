@@ -364,6 +364,15 @@ function M.setup()
     pattern = "VeryLazy",
     callback = function() M.remap_explorer_keys() end,
   })
+  -- The file nvim was started with was entered before this ran (BufEnter
+  -- fires for it earlier), so it is written now; and again once the plugins
+  -- have opened whatever they open at start.
+  write_current()
+  vim.api.nvim_create_autocmd("User", {
+    group = group,
+    pattern = "VeryLazy",
+    callback = function() vim.schedule(write_current) end,
+  })
 end
 
 return M
