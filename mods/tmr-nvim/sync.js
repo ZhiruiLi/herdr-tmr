@@ -100,7 +100,12 @@ export class Sync {
         // The space's scratch notes, in the tab's nvim.
         else if (verb === "scratch") scratch(place());
         // `scratch-open:<tab>:<path>`: the notes in a tab of their own, called SCRATCH.
-        else if (verb === "scratch-open") await openScratch(tab, decodeURIComponent(command.split(":").slice(2).join(":")), cx);
+        // The tab's nvim opens alone, as for a picked file: the Files panel is
+        // left as it is.
+        else if (verb === "scratch-open") {
+          this.tabState(tab).solo = true;
+          await openScratch(tab, decodeURIComponent(command.split(":").slice(2).join(":")), cx);
+        }
         // A message for an agent, written in a Neovim buffer of its own.
         else if (verb === "compose") await compose(place(), cx);
         else if (verb === "swap") await this.startSwap(tab, decodeURIComponent(command.split(":").slice(2).join(":")), cx);
