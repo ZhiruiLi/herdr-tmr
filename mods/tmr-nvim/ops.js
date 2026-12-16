@@ -52,7 +52,7 @@ export function pathsOf(r) {
 // from opening for a request that only asks.
 export async function fsOp(place, request, opts = {}) {
   try {
-    const out = await runFs(tabOf(place).tab, { root: place.cwd, ...request }, opts.cx);
+    const out = await runFs(tabOf(place).tab, { root: place.cwd, ...request }, opts.cx, { start: !opts.quiet });
     if (out?.missing) {
       if (!opts.quiet) openCard({ kind: "nvim", ...out.missing });
       return null;

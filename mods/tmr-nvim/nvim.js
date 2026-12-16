@@ -167,21 +167,40 @@ function openExpr(path, line, column) {
   return Number.isInteger(line) && line > 0 ? expr + " . " + cursorExpr(line, column) : expr;
 }
 
+// Whether an RPC address has a server: a named pipe or a socket file that
+// exists. A client that finds none draws a terminal's control codes into its
+// output instead of answering, so no client is started against an address
+// that is not there.
+async function listening(address) {
+  return fs.stat(address).then(() => true, () => false);
+}
+
+// What a failed command printed, as something to show: control codes out,
+// runs of space together, a length kept.
+function readable(text) {
+  const clean = String(text ?? "").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, " ").replace(/\s+/g, " ").trim();
+  return clean.length > 300 ? clean.slice(0, 300) + "…" : clean;
+}
+
 // Runs one expression in the nvim listening at `address`. A nvim that was just
 // started may not listen yet, so it is asked again for `retryMs`. A nvim that
 // is only waiting for input (a half-typed command, a prompt) is sent
-// <C-\><C-n> once and asked again.
+// <C-\><C-n> once and asked again. An address nothing listens at fails at
+// once, with a plain message.
 export async function send(nvim, address, expr, { retryMs = 0, cx } = {}) {
-  const attempt = () => exec(nvim, ["--server", address, "--remote-expr", expr], { timeout: RPC_MS })
-    .catch((error) => ({ code: -1, stdout: "", stderr: String(error) }));
+  const attempt = async () => {
+    if (!(await listening(address))) return { code: -1, stdout: "", stderr: "Neovim is not listening any more." };
+    return exec(nvim, ["--server", address, "--remote-expr", expr], { timeout: RPC_MS })
+      .catch((error) => ({ code: -1, stdout: "", stderr: String(error) }));
+  };
   const end = Date.now() + retryMs;
   let woken = false;
   for (;;) {
     const r = await attempt();
     if (r.code === 0) return r;
-    const why = (r.stderr || r.stdout).trim() || "Neovim did not answer.";
+    const why = readable(r.stderr || r.stdout) || "Neovim did not answer.";
     // A running nvim that does not answer may only be waiting for input.
-    if (retryMs === 0 && !woken) {
+    if (retryMs === 0 && !woken && (await listening(address))) {
       woken = true;
       await exec(nvim, ["--server", address, "--remote-send", "<C-\\><C-n>"], { timeout: 3000 }).catch(() => null);
       continue;
@@ -373,12 +392,17 @@ export async function aim(tab, folder, cx) {
 // Runs one file operation in the tab's nvim, which answers through a file
 // beside the request (the mod cannot read what `--remote-expr` prints while
 // nvim runs in a terminal). Resolves with nvim's JSON answer.
-export async function fsOp(tab, request, cx) {
+// `opts.start === false`: a request that only asks (the tree's defaults) does
+// not start a Neovim for a tab that has none.
+export async function fsOp(tab, request, cx, opts = {}) {
   const config = await settings();
   const found = await usableNvim(config);
   if (found.missing) return { missing: found.missing };
   const nvim = found.bin;
-  if (!terminalOf(tab)) await start(tab, { folder: await folderOf(tabCwd(tab)), cx, config, nvim });
+  if (!terminalOf(tab)) {
+    if (opts.start === false) return null;
+    await start(tab, { folder: await folderOf(tabCwd(tab)), cx, config, nvim });
+  }
   const terminal = terminalOf(tab);
   if (!terminal) throw new Error("The tab's Neovim is not running.");
   const address = terminal.labels?.[ADDR] ?? listenAddress(tab);
@@ -389,7 +413,13 @@ export async function fsOp(tab, request, cx) {
   const done = () => Promise.all([fs.unlink(file).catch(() => {}), fs.unlink(out).catch(() => {})]);
   await fs.writeFile(file, JSON.stringify(request));
   try {
-    await send(nvim, address, `v:lua.require('tmr-nvim.fs').serve('${vimString(file)}')`, { cx });
+    try {
+      await send(nvim, address, `v:lua.require('tmr-nvim.fs').serve('${vimString(file)}')`, { cx });
+    } catch (error) {
+      // The nvim went while the request was on its way: the tree goes with it.
+      if (!terminalOf(tab)) return null;
+      throw error;
+    }
     let text = null;
     for (const end = Date.now() + RPC_MS; ; ) {
       text = await readTextFile(out).catch(() => null);
