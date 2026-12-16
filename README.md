@@ -132,6 +132,8 @@ In both, **alt-y** copies the selected file's path to the clipboard: relative to
 
 The file is made the first time you write it. Neovim opens alone, as it does for a picked file, and **Files** (alt-e) shows the pair again.
 
+A Neovim you started yourself in a Herdr terminal can open the same file: `require("tmr-nvim").scratch_file()` returns its path, and raises a Lua error when that nvim is in no Herdr space. Add `~/.config/herdr-app/mods/tmr-nvim/nvim` to its `runtimepath` first.
+
 ## The Files panel
 
 `Install-Files.ps1` puts `tmr-nvim`'s file tree in the layout's Files slot and points the pane header at `tmr-nvim-header`, which is the layout's own header plus a **Preview** / **Source** button on the tab's Neovim pane.

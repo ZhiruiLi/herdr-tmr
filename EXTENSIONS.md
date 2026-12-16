@@ -65,7 +65,7 @@ The tab's Neovim and the Files panel's file tree. It is a port of [herdr-nvim](h
 
 `tree` is `"native"` (this tree) or `"nvim"` (Neovim's own explorer, no Files button). `position` is where Neovim opens beside the tab, `swap_direction` how a Preview / Source swap splits its pane, `widen` how far a new pane's left border moves, `max_files` how many rows the picker lists.
 
-- **The scratch notes** (`scratch`): one Markdown file per space in `~/.config/tmr-nvim/scratch/`, named after the space and its id, so that a renamed space keeps its file and two spaces of one name do not share one; opened in the tab's Neovim through the controller's `open`. The folder is beside the mod's settings and never in the space's folder.
+- **The scratch notes** (`scratch`): one Markdown file per space in `~/.config/tmr-nvim/scratch/`, named after the space and its id, so that a renamed space keeps its file and two spaces of one name do not share one; opened in the tab's Neovim through the controller's `open`. The folder is beside the mod's settings and never in the space's folder. In Lua, `require("tmr-nvim").scratch_file()` returns the same path for a nvim in a Herdr terminal and raises a Lua error when it is in none.
 - **Its own YAML parser** (`mods/tmr-nvim/vendor`): the same `yaml.js` TMR bundles, with its license, because a mod cannot import another mod's files. It reads `tmr.yml` for the picker.
 - **Scripts** (`mods/tmr-nvim/scripts`): `fs.ps1` and `fs.sh` list a folder (links followed, Windows' Hidden attribute known), walk a folder for files, answer which paths exist, and copy a file the mod may not read into the cache. `Install-Panel.ps1` and `Install-Files.ps1` copy them with the mod.
 

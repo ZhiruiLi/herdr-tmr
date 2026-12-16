@@ -239,6 +239,11 @@ function M.statusline()
   return n == 0 and "" or ("● " .. n)
 end
 
+-- The space's scratch notes, for a Neovim the person started themselves in a
+-- Herdr terminal: the file `tmr-nvim.scratch` (alt-m) opens. Raises a Lua
+-- error when this nvim is in no Herdr space.
+function M.scratch_file() return require("tmr-nvim.scratch").file() end
+
 -- For the person's own keymaps: the mod maps no key in nvim.
 --   vim.keymap.set("n", "<leader>e", function() require("tmr-nvim").toggle_tree() end)
 --   vim.keymap.set("n", "<leader>E", function() require("tmr-nvim").reveal_tree() end)
