@@ -113,7 +113,7 @@ Herdr will not answer a dialog for you. A program waiting on a prompt, such as a
 
 **alt-o**, bound to `tmr-nvim.pick`, lists what the agent worked on: Git's changes come first, then the agent's own files from its session log, then the paths on its screen. Each part is shown as soon as it is read, so the list is usable before the log has been mined; the footer says while the log is still being read.
 
-In both, **alt-y** copies the selected file's path to the clipboard: relative to the folder the agent works in, or, for a file outside it, relative to the workspace, or its absolute path. A toast shows what was copied, and the dialog stays open.
+In both, **alt-y** copies the selected file's path to the clipboard: relative to the folder the agent works in, or, for a file outside it, relative to the workspace, or its absolute path. A toast shows what was copied and the dialog closes. A copy that failed leaves the dialog open, so it can be tried again.
 
 ## The Files panel
 

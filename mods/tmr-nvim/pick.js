@@ -190,16 +190,19 @@ export class Picker {
   }
 
   // alt-y: the path as the agent's folder sees it, else as the workspace
-  // does, else the absolute path. The dialog stays open.
+  // does, else the absolute path. The dialog closes once it is copied, and
+  // stays open when nothing answered, so that it can be tried again.
   async copy(row) {
     if (!row?.path) return;
     const path = canonical(row.path);
     const here = this.cwd ? relative(path, canonical(this.cwd)) : null;
     const text = here ?? (this.repo ? relative(path, this.repo) : null) ?? path;
-    const copied = await copyText(text);
-    notify(copied
-      ? { title: "tmr-nvim", body: "Copied " + text, level: "info", timeout: 2500 }
-      : { title: "tmr-nvim", body: "The path was not copied: no clipboard command answered.", level: "error" });
+    if (!await copyText(text)) {
+      notify({ title: "tmr-nvim", body: "The path was not copied: no clipboard command answered.", level: "error" });
+      return;
+    }
+    notify({ title: "tmr-nvim", body: "Copied " + text, level: "info", timeout: 2500 });
+    closeOverlay(props().overlay);
   }
 
   key(e, cx) {
