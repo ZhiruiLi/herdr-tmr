@@ -5,24 +5,23 @@
 -- * One state file for the mod's tree, `<cache>/state-<tab>.json`
 --   (`write_state`): the current file (every buffer switch, so the tree
 --   follows it), the folder, the tree key and the last FocusGained.
--- * The tree key (`tree_key` in ~/.config/tmr-nvim/config.json, default
---   `<leader>e`) shows the native tree on the current file, or hides it when
---   it shows (nvim stays), when the tree setting is "native". It is taken
---   over when it opens a known explorer (Snacks, neo-tree, nvim-tree),
---   mapped when it is free, and left alone when it does anything else; `""`
---   maps nothing. LazyVim's other explorer keys (`<leader>E`, `<leader>fe`,
---   `<leader>fE`) focus the tree instead, when they open a known explorer.
--- * The tree key's presses, with this nvim's leader, in that state file for
---   the tree, which takes the same key to hide itself.
+-- * No key is mapped here. The person maps what they want in their own
+--   config: `require("tmr-nvim").toggle_tree()` shows the tree on the
+--   current file, or hides it when it shows (nvim stays), and
+--   `require("tmr-nvim").reveal_tree()` shows it and gives it the keyboard.
+-- * The tree's own hide key: `tree_key` in ~/.config/tmr-nvim/config.json`
+--   (default `<leader>e`, `""` for none). Its presses, with this nvim's
+--   leader, go into the state file, and the tree takes that key to hide
+--   itself; map the same key in nvim to `toggle_tree()`.
 -- * No process for the tree: `reveal` and `toggle` write
 --   `<cache>/request-<tab>.json`, which the mod watches (`request`).
 -- * `tree = "nvim"`: the person's own explorer opens with the window.
 local M = {}
 local uv = vim.uv or vim.loop
 
+-- The keys LazyVim gives its explorer, tried in order when `tree = "nvim"`
+-- opens the person's own.
 M.EXPLORER_KEYS = { "<leader>e", "<leader>E", "<leader>fe", "<leader>fE" }
--- The ones that only focus the tree (the tree key toggles it).
-M.REVEAL_KEYS = { "<leader>E", "<leader>fe", "<leader>fE" }
 M.DEFAULT_TREE_KEY = "<leader>e"
 
 -- What a mapping says about itself, as one lowercased string.
@@ -92,21 +91,6 @@ function M.tree_mode()
   return cached.tree
 end
 
--- Whether a mapping is one of ours.
-local function ours(map)
-  return map and map.desc and map.desc:find("^tmr%-nvim") ~= nil
-end
-
--- What to do with the tree key: "ours" (done already), "take" (it opens a
--- known explorer), "map" (free: nothing mapped there, nor a longer or shorter
--- key overlapping it) or "leave" (anything else).
-function M.tree_key_plan(map, overlaps)
-  if not map or vim.tbl_isempty(map) then return overlaps and "leave" or "map" end
-  if ours(map) then return "ours" end
-  if M.is_explorer(map) then return "take" end
-  return "leave"
-end
-
 local NAMED = {
   space = "space", cr = "enter", enter = "enter", ["return"] = "enter", tab = "tab", bs = "backspace",
   esc = "escape", lt = "<", bslash = "\\", bar = "|", up = "up", down = "down", left = "left", right = "right",
@@ -165,8 +149,6 @@ local function call_original(map)
   local keys = vim.api.nvim_replace_termcodes(map.rhs or "", true, true, true)
   vim.api.nvim_feedkeys(keys, map.noremap == 1 and "n" or "m", false)
 end
-
-M.originals = {}
 
 -- Where the mod keeps this tab's files: the cache directory it gave
 -- start(tab, cache). Nothing is written when the mod did not start this nvim.
@@ -245,48 +227,6 @@ function M.write_keys(tree_key)
   M.write_state({ tree_key = presses, leader = vim.g.mapleader or "\\" })
 end
 
--- The tree key: show or hide the tree (in nvim mode, what the key did).
-local function map_tree_key(lhs, map, plan, get_mode)
-  if plan == "take" then M.originals[lhs] = map end
-  vim.keymap.set("n", lhs, function()
-    if get_mode() == "native" then
-      M.toggle()
-    elseif M.originals[lhs] then
-      call_original(M.originals[lhs])
-    end
-  end, { desc = "tmr-nvim: Files, show/hide" .. (map.desc and (" (" .. map.desc .. ")") or "") })
-end
-
--- Take over the keys: the tree key (see the top), and the other explorer
--- keys that open a known explorer. Runs after the person's config (VimEnter,
--- and again once LazyVim's VeryLazy maps exist); a key already ours is left
--- as it is.
-function M.remap_explorer_keys(get_mode, tree_key)
-  get_mode = get_mode or M.tree_mode
-  tree_key = tree_key or M.tree_key or M.DEFAULT_TREE_KEY
-  if tree_key ~= "" then
-    local map = vim.fn.maparg(tree_key, "n", false, true)
-    local plan = M.tree_key_plan(map, vim.tbl_isempty(map) and vim.fn.mapcheck(tree_key, "n") ~= "")
-    if plan == "take" or plan == "map" then map_tree_key(tree_key, map, plan, get_mode) end
-  end
-  M.write_keys(tree_key)
-  for _, lhs in ipairs(M.REVEAL_KEYS) do
-    local map = vim.fn.maparg(lhs, "n", false, true)
-    if lhs ~= tree_key and not ours(map) then
-      if M.is_explorer(map) then
-        M.originals[lhs] = map
-        vim.keymap.set("n", lhs, function()
-          if get_mode() == "native" then
-            M.reveal()
-          else
-            call_original(M.originals[lhs])
-          end
-        end, { desc = "tmr-nvim: Files (" .. (map.desc or "explorer") .. ")" })
-      end
-    end
-  end
-end
-
 -- Real paths: the tree works with them (/private/tmp, not /tmp).
 local function real(path)
   return uv.fs_realpath(path) or vim.fn.resolve(vim.fn.fnamemodify(path, ":p"))
@@ -331,7 +271,7 @@ function M.explore_on_ui()
     callback = vim.schedule_wrap(function()
       if M.explorer_shown() then return end
       for _, lhs in ipairs(M.EXPLORER_KEYS) do
-        local map = M.originals[lhs] or vim.fn.maparg(lhs, "n", false, true)
+        local map = vim.fn.maparg(lhs, "n", false, true)
         if M.is_explorer(map) then return call_original(map) end
       end
       pcall(vim.cmd, "Lexplore")
@@ -358,12 +298,7 @@ function M.setup()
     callback = function() M.write_state({ focus = tostring(uv.hrtime()) }) end,
   })
   M.tree_key = M.settings().tree_key or M.DEFAULT_TREE_KEY
-  M.remap_explorer_keys()
-  vim.api.nvim_create_autocmd("User", {
-    group = group,
-    pattern = "VeryLazy",
-    callback = function() M.remap_explorer_keys() end,
-  })
+  M.write_keys(M.tree_key)
   -- The file nvim was started with was entered before this ran (BufEnter
   -- fires for it earlier), so it is written now; and again once the plugins
   -- have opened whatever they open at start.

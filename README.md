@@ -99,7 +99,14 @@ Both installer scripts add a floating block that keeps a copy of `tmr-nvim` list
 - **reveal** shows the Files panel and gives the tree the keyboard on the file Neovim has open.
 - **compose** opens a Neovim buffer of its own to write a message for the terminal you are in, as [Compose a message](#compose-a-message) describes.
 
-Inside Neovim, the mod's Lua plugin maps `<leader>e` to **toggle** and `<leader>E` to **reveal**, and adds code annotations: `<leader>ac` comment, `<leader>al` list, `<leader>as` paste into the agent, `<leader>aS` send and submit, `<leader>ai` reference a line at the agent's cursor (`:Tmr comment|list|send|submit|ref`). The tab's Neovim loads the plugin by itself. For a Neovim you start yourself, add `vim.opt.runtimepath:append(vim.fn.expand("~/.config/herdr-app/mods/tmr-nvim/nvim"))` to your configuration.
+Inside Neovim, the mod maps no key of its own. Bind the Files tree in your configuration:
+
+```lua
+vim.keymap.set("n", "<leader>e", function() require("tmr-nvim").toggle_tree() end)
+vim.keymap.set("n", "<leader>E", function() require("tmr-nvim").reveal_tree() end)
+```
+
+`tree_key` (default `<leader>e`) is the key the tree itself takes to hide it, so bind the same one. `require("tmr-nvim").setup()` adds the code-annotation keys: `<leader>ac` comment, `<leader>al` list, `<leader>as` paste into the agent, `<leader>aS` send and submit, `<leader>ai` reference a line at the agent's cursor. The `:Tmr comment|list|send|submit|ref` commands are always there. The tab's Neovim loads the plugin by itself. For a Neovim you start yourself, add `vim.opt.runtimepath:append(vim.fn.expand("~/.config/herdr-app/mods/tmr-nvim/nvim"))` to your configuration.
 
 ## Compose a message
 

@@ -239,4 +239,12 @@ function M.statusline()
   return n == 0 and "" or ("● " .. n)
 end
 
+-- For the person's own keymaps: the mod maps no key in nvim.
+--   vim.keymap.set("n", "<leader>e", function() require("tmr-nvim").toggle_tree() end)
+--   vim.keymap.set("n", "<leader>E", function() require("tmr-nvim").reveal_tree() end)
+-- Both do something in the tab's nvim only: another nvim has no tree to show.
+function M.toggle_tree() require("tmr-nvim.app").toggle() end
+
+function M.reveal_tree() require("tmr-nvim.app").reveal() end
+
 return M
