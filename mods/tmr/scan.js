@@ -16,9 +16,35 @@ const SVN_CODES = {
   modified: "M", obstructed: "~", replaced: "R", unversioned: "?"
 };
 
-function slashPath(path) {
+export function slashPath(path) {
   return path.replaceAll("\\", "/").replace(/^\/\/\?\/UNC\//i, "//").replace(/^\/\/\?\//, "")
     .replace(/\/+$/, "") || "/";
+}
+
+// The last name in `path`.
+export function baseName(path) {
+  const slashed = slashPath(path);
+  const cut = slashed.lastIndexOf("/");
+  return cut < 0 ? slashed : slashed.slice(cut + 1);
+}
+
+const BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+// PowerShell's -EncodedCommand takes UTF-16LE base64: no quoting to get wrong.
+function encodedCommand(script) {
+  const bytes = [];
+  for (let i = 0; i < script.length; i++) {
+    const unit = script.charCodeAt(i);
+    bytes.push(unit & 0xff, unit >> 8);
+  }
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 3) {
+    const b0 = bytes[i], b1 = bytes[i + 1], b2 = bytes[i + 2];
+    out += BASE64[b0 >> 2] + BASE64[((b0 & 3) << 4) | ((b1 ?? 0) >> 4)];
+    out += i + 1 < bytes.length ? BASE64[((b1 & 15) << 2) | ((b2 ?? 0) >> 6)] : "=";
+    out += i + 2 < bytes.length ? BASE64[b2 & 63] : "=";
+  }
+  return out;
 }
 
 function absolutePath(path) {
@@ -101,6 +127,47 @@ async function command(exec, repo, program, args, timeout = 20000) {
   const result = await exec(program, args, { cwd: repo.root, timeout });
   if (result.code !== 0) throw new Error(result.stderr.trim() || (program + " exited with " + result.code));
   return result.stdout;
+}
+
+// The Git repository `directory` is in (its top), or null when it is in none.
+export async function gitToplevel(exec, directory) {
+  const result = await exec("git", [...GIT_READ, "rev-parse", "--show-toplevel"], { cwd: directory, timeout: 20000 });
+  if (result.code !== 0) return null;
+  return slashPath(result.stdout.trim());
+}
+
+const FOLDER_FILE_LIMIT = 20000;
+
+// Every file under `root`, relative to it and "/" between names, `.git`
+// folders left out: what a folder that is no repository lists.
+export async function folderFiles(exec, root, limit = FOLDER_FILE_LIMIT) {
+  if (!/^(?:[a-z]:|\/\/)/i.test(slashPath(root))) {
+    const result = await exec("find", [".", "-type", "f", "-not", "-path", "./.git/*"], { cwd: root, timeout: 120000 });
+    if (result.code !== 0 && !result.stdout) throw new Error(result.stderr.trim() || "Cannot list the folder.");
+    return result.stdout.split(/\r?\n/).filter(Boolean).map(line => line.replace(/^\.\//, "")).slice(0, limit);
+  }
+  const script = [
+    "$ErrorActionPreference = 'SilentlyContinue'",
+    "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8",
+    "$root = (Get-Item -LiteralPath '.').FullName.TrimEnd('\\', '/')",
+    "$stack = New-Object System.Collections.Stack",
+    "$stack.Push($root)",
+    "$count = 0",
+    `while ($stack.Count -gt 0 -and $count -lt ${limit}) {`,
+    "  $folder = $stack.Pop()",
+    "  foreach ($item in Get-ChildItem -LiteralPath $folder -Force) {",
+    "    if ($item.Name -eq '.git') { continue }",
+    "    if ([System.IO.Directory]::Exists($item.FullName)) { $stack.Push($item.FullName); continue }",
+    "    $count++",
+    "    [Console]::Out.WriteLine($item.FullName.Substring($root.Length + 1).Replace('\\', '/'))",
+    `    if ($count -ge ${limit}) { break }`,
+    "  }",
+    "}",
+  ].join("\n");
+  const result = await exec("powershell", ["-NoProfile", "-NonInteractive", "-EncodedCommand", encodedCommand(script)],
+    { cwd: root, timeout: 120000 });
+  if (result.code !== 0) throw new Error(result.stderr.trim() || "Cannot list the folder.");
+  return result.stdout.split(/\r?\n/).filter(Boolean).slice(0, limit);
 }
 
 // Starting Git costs about as much as reading a small repository, so a checkout that was verified
@@ -261,6 +328,12 @@ async function rebaseGit(exec, repo, repos, branch, expected) {
       "--no-auto-maintenance", "--no-write-fetch-head", "--refmap=", "--", remote, "+" + (configuredRemoteRef || LOCAL_REF + expected) + ":" + base
     ], UPDATE_TIMEOUT);
   }
+  return rebaseOnto(exec, repo, repos, branch, tip, base);
+}
+
+// Rebase `branch`, now at `tip`, onto `base`, which is already fetched.
+async function rebaseOnto(exec, repo, repos, branch, tip, base) {
+  const git = args => command(exec, repo, "git", [...GIT_READ, ...args]);
   const target = (await git(["rev-parse", "--verify", base + "^{commit}"])).trim();
   await protectNestedGitCheckouts(exec, repo, target, repos, tip);
   const [checkedOut, currentBranch] = await Promise.all([
@@ -291,6 +364,36 @@ async function rebaseGit(exec, repo, repos, branch, expected) {
   return { state: "Rebased", detail: refLabel(branch) + " " + tip.slice(0, 8) + " → " + after.slice(0, 8) + " onto " + onto };
 }
 
+// No branch is configured for this repository (there is no tmr.yml): the
+// current branch's own upstream is what it is rebased onto.
+async function rebaseOntoUpstream(exec, repo, repos, branch) {
+  await assertGitRoot(exec, repo, true);
+  const git = args => command(exec, repo, "git", [...GIT_READ, ...args]);
+  const refs = await git(["for-each-ref", "--format=" + REF_FIELDS, branch]);
+  const [, tip, remote, remoteRef, upstream] = refs.split(/\r?\n/)
+    .map(line => line.split("\0")).find(fields => fields[0] === branch) ?? [];
+  if (!tip) return { state: "Skipped", detail: "Check out a local branch with at least one commit." };
+  if (!remote || !remoteRef) return { state: "Skipped", detail: "The current branch has no configured upstream." };
+
+  const changes = await trackedChanges(git);
+  if (changes.changed) {
+    return { state: "Skipped", detail: changes.unmerged ? "Resolve or abort the conflicts in this checkout first." : "Commit or stash local changes before rebasing." };
+  }
+
+  let base = remoteRef;
+  if (remote !== ".") {
+    if (!upstream?.startsWith(REMOTE_REF)) {
+      return { state: "Skipped", detail: "The upstream is outside Git's remote-tracking refs." };
+    }
+    base = upstream;
+    await command(exec, repo, "git", [
+      ...GIT, "fetch", "--no-tags", "--no-prune", "--no-prune-tags", "--no-recurse-submodules",
+      "--no-auto-maintenance", "--no-write-fetch-head", "--refmap=", "--", remote, "+" + remoteRef + ":" + upstream
+    ], UPDATE_TIMEOUT);
+  }
+  return rebaseOnto(exec, repo, repos, branch, tip, base);
+}
+
 export async function updateRepository(exec, repo, repos) {
   if (repo.kind === "git") return updateGit(exec, repo, repos);
   if (repo.kind !== "svn") return { state: "Skipped", detail: "Unsupported repository type: " + repo.kind };
@@ -307,7 +410,6 @@ export async function updateRepository(exec, repo, repos) {
 
 export async function rebaseRepository(exec, repo, repos) {
   if (repo.kind !== "git") return { state: "Skipped", detail: "Rebase requires a Git checkout" };
-  if (!repo.expectedBranch) return { state: "Skipped", detail: "tmr.yml has no branch for this project." };
   const head = await exec("git", [...GIT_READ, "symbolic-ref", "--quiet", "HEAD"], { cwd: repo.root, timeout: 20000 });
   if (head.code === 1) {
     const git = args => command(exec, repo, "git", [...GIT_READ, ...args]);
@@ -316,6 +418,7 @@ export async function rebaseRepository(exec, repo, repos) {
   }
   if (head.code !== 0) throw new Error(head.stderr.trim() || "Cannot read the current Git branch.");
   const branch = head.stdout.trim();
+  if (!repo.expectedBranch) return rebaseOntoUpstream(exec, repo, repos, branch);
   if (branch === LOCAL_REF + repo.expectedBranch) return updateGit(exec, repo, repos);
   return rebaseGit(exec, repo, repos, branch, repo.expectedBranch);
 }
@@ -429,6 +532,10 @@ async function svnRevision(exec, repo) {
 }
 
 export async function repoStatus(exec, repo) {
+  if (repo.kind === "files") {
+    const paths = await folderFiles(exec, repo.root);
+    return { revision: "", branchName: null, tracking: "", files: paths.map(path => ({ path, code: "", untracked: false })) };
+  }
   if (repo.kind === "git") {
     await assertGitRoot(exec, repo);
     const text = await command(exec, repo, "git", [...GIT_READ, "status", "--porcelain=v2", "--branch", "--no-renames", "--untracked-files=all", "-z"]);
@@ -508,7 +615,7 @@ export async function repoLineStats(exec, read, repo, files, isCurrent) {
   let stats = new Map();
   try {
     if (repo.kind === "git") stats = await gitLineStats(exec, repo, files);
-    else if (files.some(file => !file.untracked && file.code[0] !== ".")) stats = await svnLineStats(exec, repo);
+    else if (repo.kind === "svn" && files.some(file => !file.untracked && file.code[0] !== ".")) stats = await svnLineStats(exec, repo);
   } catch {
     // Keep the status and diff available when line statistics cannot be collected.
   }
@@ -537,6 +644,13 @@ export async function repoLineStats(exec, read, repo, files, isCurrent) {
 }
 
 export async function fileDiff(exec, read, repo, file) {
+  if (repo.kind === "files") {
+    const text = await readUntracked(read, repo, file);
+    if (text === null || isBinaryText(text)) return "No text preview for this file.";
+    if (!text) return "Empty file";
+    const lines = text.replace(/\r?\n$/, "").split(/\r?\n/);
+    return "@@ -0,0 +1," + lines.length + " @@\n" + lines.map(line => "+" + line).join("\n");
+  }
   if (file.untracked) {
     const text = await readUntracked(read, repo, file);
     if (text === null || isBinaryText(text)) return "No text preview for this file.";

@@ -2,3 +2,9 @@
 # requests it exchanges with Neovim, the answers to file operations, and the
 # previews' pictures.
 mods/tmr-nvim/.cache/
+
+# What gpui-shell writes beside each mod for an editor's type checking: the
+# installed app's API declarations and a jsconfig.json, both tied to this
+# machine's install.
+mods/*/gpui-kit.d.ts
+mods/*/jsconfig.json

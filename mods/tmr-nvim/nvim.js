@@ -85,12 +85,18 @@ export async function nvimBinary(config) {
   return null;
 }
 
+// The nvim to run, or why there is none: { bin }, or { missing } as the
+// "Neovim is needed" card shows it.
+export async function usableNvim(config) {
+  const found = await nvimBinary(config);
+  if (!found) return { missing: { bin: config.nvim, need: NEED, found: null } };
+  if (found.version && found.version < NEED) return { missing: { bin: found.bin, need: NEED, found: found.version } };
+  return { bin: found.bin };
+}
+
 // Why there is no usable nvim, as the "Neovim is needed" card shows it, or null.
 export async function nvimMissing(config) {
-  const found = await nvimBinary(config);
-  if (!found) return { bin: config.nvim, need: NEED, found: null };
-  if (found.version && found.version < NEED) return { bin: found.bin, need: NEED, found: found.version };
-  return null;
+  return (await usableNvim(config)).missing ?? null;
 }
 
 // Where the tab's nvim listens. A pipe on Windows, a socket in /tmp elsewhere.
@@ -107,7 +113,7 @@ export function terminalOf(tab) {
     (t.labels?.[SIDEBAR] === tab || t.labels?.[TAB] === tab || t.argv?.includes(address))) ?? null;
 }
 
-function isLive(address) {
+export function isLive(address) {
   return terminals().some((t) => t.address === address && t.state === "live");
 }
 
@@ -116,7 +122,7 @@ function paneOf(address) {
 }
 
 // Waits (at most `ms`) until `ready()` holds: the app applies commands a moment after they are sent.
-async function until(ready, ms, cx) {
+export async function until(ready, ms, cx) {
   for (const end = Date.now() + ms; !ready(); ) {
     if (Date.now() > end) return false;
     await sleep(cx, 50);
@@ -135,7 +141,7 @@ function sleep(cx, ms) {
 }
 
 // A string as Lua reads it in a one-line expression.
-function luaString(text) {
+export function luaString(text) {
   return `'${String(text).replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
 }
 
@@ -200,23 +206,34 @@ export function across(config) {
   return config.swap_direction === "right" ? "right" : "down";
 }
 
-// The argv of a new nvim: its own address, tmr-nvim's Lua, the folder it
-// opens in, the file it opens.
-function argvOf(config, tab, address, folder, path) {
-  const argv = [config.nvim, "--listen", address];
+// What every nvim the mod starts is given before its own arguments: the
+// settings' environment, and tmr-nvim's Lua on its runtimepath.
+function withLua(config, argv) {
   const env = config.nvim_env.filter((v) => v.includes("="));
   if (env.length) {
     argv.push("--cmd", `lua ${env.map((v) => `vim.env[${luaString(v.slice(0, v.indexOf("=")))}] = ${luaString(v.slice(v.indexOf("=") + 1))}`).join(" ")}`);
   }
-  argv.push(
-    "--cmd", `lua vim.opt.runtimepath:append(${luaString(nvimDir())})`,
-    "--cmd", `lua require('tmr-nvim').start(${luaString(tab)}, ${luaString(cacheDir())})`,
-  );
+  argv.push("--cmd", `lua vim.opt.runtimepath:append(${luaString(nvimDir())})`);
+  return argv;
+}
+
+// The argv of a new nvim: its own address, tmr-nvim's Lua, the folder it
+// opens in, the file it opens.
+function argvOf(config, tab, address, folder, path) {
+  const argv = withLua(config, [config.nvim, "--listen", address]);
+  argv.push("--cmd", `lua require('tmr-nvim').start(${luaString(tab)}, ${luaString(cacheDir())})`);
   // `tree = "nvim"`: nvim's own explorer opens with the window.
   if (config.tree === "nvim") argv.push("--cmd", "lua require('tmr-nvim.app').explore_on_ui()");
   if (folder) argv.push("--cmd", `lua vim.fn.chdir(${luaString(folder)})`);
   if (path) argv.push(path);
   return argv;
+}
+
+// The argv of a Neovim of the mod's own that is not the tab's editor (the
+// compose buffer): the settings' environment, tmr-nvim's Lua, the Lua
+// `start` that sets it up, and the file it opens.
+export function ownArgv(config, start, path) {
+  return [...withLua(config, [config.nvim]), "--cmd", `lua ${start}`, path];
 }
 
 // The tab has no nvim: start one beside its panes, label it, widen it.

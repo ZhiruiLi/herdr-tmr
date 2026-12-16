@@ -50,7 +50,8 @@ export class Picker {
   constructor(pick, cx) {
     this.tab = pick.tab;
     this.rows = []; // the listed rows: the agent's files, git's, the screen's
-    this.repo = null;
+    this.repo = null; // the workspace's root: what a path is shown relative to
+    this.scope = null; // its repositories, and what kind of workspace it is
     this.note = null;
     this.guessed = false;
     this.shown = [];
@@ -94,6 +95,7 @@ export class Picker {
   take(result) {
     this.rows = (result?.rows ?? []).filter((row) => row.kind !== "repo");
     this.repo = result?.repo ?? this.repo;
+    this.scope = result?.scope ?? this.scope;
     this.note = result?.note ?? this.note;
     this.guessed = result?.guessed === true;
     if (!this.query) {
@@ -102,8 +104,8 @@ export class Picker {
     }
   }
 
-  // The path as the list shows it: relative to the repo, else to the home
-  // folder as "~".
+  // The path as the list shows it: relative to the workspace, else to the
+  // home folder as "~".
   label(path) {
     const rel = this.repo ? relative(path, this.repo) : null;
     if (rel) return rel;
@@ -123,8 +125,8 @@ export class Picker {
     }
     const listed = new Set(fuzzy(this.rows.map((r) => r.path), query, this.rows.length));
     const head = this.rows.filter((r) => listed.has(r.path));
-    if (this.repo && !this.files) {
-      this.files = await repoFiles(this.repo).catch(() => []);
+    if (!this.files) {
+      this.files = await repoFiles(this.scope ?? this.repo).catch(() => []);
       if (this.seq !== seq) return;
     }
     const rest = this.repo
@@ -162,6 +164,16 @@ export class Picker {
     cx.notify();
   }
 
+  // What the search covers, for the header.
+  scopeText() {
+    const scope = this.scope;
+    if (!scope) return "";
+    if (scope.mode === "tmr") {
+      return scope.repos.length + (scope.repos.length === 1 ? " TMR repository" : " TMR repositories");
+    }
+    return scope.mode === "git" ? "Git repository" : "Folder";
+  }
+
   row(r, i, t) {
     const kind = KINDS[r.kind] ?? "";
     const color = r.kind === "created" ? t.ansi2 : r.kind === "edited" ? t.ansi3 : r.kind === "git" ? t.accent : t.dim;
@@ -186,6 +198,7 @@ export class Picker {
       .on_key_down((e, cx) => this.key(e, cx))
       .child(h_flex().flex_none().px(12).py(8).gap(8).items_center().border_b(1).border_color(t.border)
         .child(div().flex_none().font_semibold().child("Open file from agent output"))
+        .child(div().flex_none().text_size(11).text_color(t.dim).child(this.scopeText()))
         .child(div().flex_1().min_w(0).px(8).py(4).rounded(5).bg(t.background).border_1().border_color(t.input)
           .child(Input.new(this.input)))
         .child(div().flex_none().text_size(11).text_color(t.dim).child(String(this.shown.length))))

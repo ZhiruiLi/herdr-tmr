@@ -1,6 +1,6 @@
 # TMR for Herdr Desktop
 
-Inspect, update, rebase, and switch Git branches, and read a checkout's history, across a [UGIT](https://ugit.qq.com/) TMR workspace in one Herdr tab.
+Inspect, update, rebase, and switch Git branches, and read a checkout's history, across a [UGIT](https://ugit.qq.com/) TMR workspace in one Herdr tab. Without a `tmr.yml` the tab manages the Git repository the space is in, and a folder that is in no repository is listed as its plain files.
 
 The mod finds the nearest ancestor `tmr.yml` from the active Herdr space's folder and lists the entries in `projects`. Each path is resolved from the directory containing the manifest. The Git repository that holds the manifest is excluded. A project root declared in the manifest and an independently checked-out repository nested under that root are shown separately.
 
@@ -11,6 +11,16 @@ Click a file to see its diff. The embedded preview defaults to **Unified**, whic
 ## Choose the repository scope
 
 **All repositories** shows the full TMR manifest. Choose **Current directory** to show only repositories rooted at or below the space's folder. With the space at `Shell/Proj`, the scope includes `Shell/Proj` and its declared nested checkouts. A sibling such as `Shell/Engine` is outside that scope. TMR remembers the choice for each space and still finds the manifest by searching upward.
+
+## Without a TMR workspace
+
+TMR searches upward from the space's folder for the nearest `tmr.yml` and works in one of three modes.
+
+- **TMR**: the manifest's projects, with the scope choice, the batch buttons and the nested-checkout safeguards.
+- **Git**: no manifest, and the folder is inside a Git repository. The tab shows that repository with its branch, changes, diffs, **Branches…**, **Update**, **Rebase** and **History**. The scope choice and the manifest path are gone, and the header title reads **Git**.
+- **Files**: no manifest and no repository. The tab lists the folder's files, leaving out `.git`, and a file opens as its own text without line counts. **Update** and **Rebase** are hidden, and the header title reads **Files**.
+
+A `tmr.yml` that cannot be parsed is reported as an error instead of falling back.
 
 ## Switch a branch
 
@@ -35,6 +45,7 @@ Select a Git repository and click **Rebase**, or use **Rebase all** or **Rebase 
 
 - The same branch is updated like **Update**: fetch its upstream and fast-forward where possible.
 - A different branch first fetches the configured branch from its remote, then rebases the current branch onto that fetched branch, for example `origin/master`. The local configured branch is left where it is.
+- Without a configured branch, which is every repository outside a TMR workspace, the current branch is rebased onto its own upstream after fetching it. A branch with no upstream is skipped.
 
 The report shows each repository's result. A repository with uncommitted changes to tracked files is skipped, and the rebase never stashes local changes. A rebase that stops on conflicts is reported with the commands to continue or abort, and the repository stays in that state until you resolve it. Other local branches are not moved. A rewritten branch needs a force-push to update its remote counterpart.
 
@@ -75,14 +86,24 @@ Both installer scripts add a floating block that keeps a copy of `tmr-nvim` list
 ```json
 "alt-e": "tmr-nvim.toggle",
 "alt-o": "tmr-nvim.pick",
+"alt-i": "tmr-nvim.compose",
 "alt-shift-e": "tmr-nvim.reveal"
 ```
 
 - **toggle** opens or closes the Files panel and the tab's Neovim together. A parked Neovim keeps running, so its buffers come back with the next toggle.
-- **pick** opens a dialog listing the files the tab's agent worked on, from the log the agent keeps, then the Git changes no log names, then the paths on its screen. Typing searches the whole repository. Enter or a click opens the file in Neovim at the line the agent touched.
+- **pick** opens a dialog listing the files the tab's agent worked on, from the log the agent keeps, then the Git changes no log names, then the paths on its screen. Typing searches the files in scope. In a TMR workspace that is the files of each Git project under the tab's folder, with the TMR shell repository left out and SVN projects not read yet. In a Git repository it is that repository, and in a folder that is in no repository it is the folder's files. The dialog's header says which of the three it is. Enter or a click opens the file in Neovim at the line the agent touched.
 - **reveal** shows the Files panel and gives the tree the keyboard on the file Neovim has open.
+- **compose** opens a Neovim buffer of its own to write a message to the agent, as [Compose a message](#compose-a-message) describes.
 
 Inside Neovim, the mod's Lua plugin maps `<leader>e` to **toggle** and `<leader>E` to **reveal**, and adds code annotations: `<leader>ac` comment, `<leader>al` list, `<leader>as` paste into the agent, `<leader>aS` send and submit, `<leader>ai` reference a line at the agent's cursor (`:Tmr comment|list|send|submit|ref`). The tab's Neovim loads the plugin by itself. For a Neovim you start yourself, add `vim.opt.runtimepath:append(vim.fn.expand("~/.config/herdr-app/mods/tmr-nvim/nvim"))` to your configuration.
+
+## Compose a message
+
+**alt-i**, bound to `tmr-nvim.compose`, opens a Neovim buffer of its own beside the tab, to write a message to the agent you are talking to instead of typing it in the agent's input line. The buffer's status line says how to finish it: `:wq` sends what you wrote to the agent and submits it with Enter, and `:q!` cancels. Quitting a buffer you never wrote cancels as well, and so does quitting one with unsaved changes. The pane closes when Neovim exits, and the agent's pane gets the keyboard back.
+
+The message goes to the agent whose pane the key was pressed in, or, from the Files panel or the tab's Neovim, to the tab's only agent. With two agents in the tab and neither focused, TMR asks you to focus the one you mean.
+
+Herdr will not answer a dialog for you. An agent waiting on a permission decision or another prompt refuses the send, and the message then stays in its file, whose path the error gives.
 
 ## The Files panel
 
@@ -99,7 +120,7 @@ The script checks the mod, backs the layout up, and writes the layout file it po
 ## Requirements
 
 - Herdr Desktop with the Desktop mod API. Verified on version 0.1.21 for Windows.
-- A local Windows Herdr space inside a TMR workspace.
+- A local Windows Herdr space inside a TMR workspace. A space in a Git repository or in a plain folder works too, without the features that need a manifest or Git.
 - `git` on the path visible to Herdr for Git checkouts. Branch switching uses `git switch`. Install `svn` as well for SVN checkouts.
 - Neovim 0.10 or newer on the path visible to Herdr for the optional `tmr-nvim` mod. The mod installs nothing: without Neovim it says what to install and where to set `nvim`.
 
@@ -161,4 +182,4 @@ See [RECIPE.md](RECIPE.md) for the build brief and a preview of the mod.
 
 ## License
 
-This mod is distributed under the [MIT License](LICENSE). The bundled YAML parser, [js-yaml](https://github.com/nodeca/js-yaml) 5.6.0, uses the [MIT License](mods/tmr/vendor/yaml.js-LICENSE). The bundled XML parser, [@rgrove/parse-xml](https://github.com/rgrove/parse-xml) 5.2.0, uses the [ISC License](mods/tmr/vendor/xml.js-LICENSE). `mods/tmr-nvim` is ported from [herdr-nvim](https://github.com/ChmaraX/herdr-nvim) by Adam Chmara, which uses the [MIT License](mods/tmr-nvim/LICENSE-herdr-nvim).
+This mod is distributed under the [MIT License](LICENSE). The bundled YAML parser, [js-yaml](https://github.com/nodeca/js-yaml) 5.6.0, uses the [MIT License](mods/tmr/vendor/yaml.js-LICENSE), and is bundled again in `mods/tmr-nvim/vendor` under the same license because a mod cannot import another mod's files. The bundled XML parser, [@rgrove/parse-xml](https://github.com/rgrove/parse-xml) 5.2.0, uses the [ISC License](mods/tmr/vendor/xml.js-LICENSE). `mods/tmr-nvim` is ported from [herdr-nvim](https://github.com/ChmaraX/herdr-nvim) by Adam Chmara, which uses the [MIT License](mods/tmr-nvim/LICENSE-herdr-nvim).

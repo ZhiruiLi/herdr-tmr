@@ -10,23 +10,33 @@
 // for everything else: paths outside the home folder, the environment, the
 // core's state and the process table.
 //
+// What git says is read from every repository of the workspace, not from one:
+// the TMR projects under the folder the agent works in (tmr.yml above it),
+// else the Git repository that folder is in, else nothing (a plain folder,
+// whose files are listed as they are).
+//
 // The picker UI calls:
-//   gather(ctx)            -> { rows, repo, guessed, empty, note }
-//     ctx.repoRows === false leaves the repo's own rows out (they are for
-//     fuzzy search, which the UI does with repoFiles when the person types).
-//   repoFiles(repo)        -> the repo's files, absolute, for fuzzy search
+//   gather(ctx)            -> { rows, repo, scope, guessed, empty, note }
+//     ctx.repoRows === false leaves the repositories' own rows out (they are
+//     for fuzzy search, which the UI does with repoFiles when the person
+//     types).
+//   repoFiles(scope)       -> the workspace's files, absolute, for fuzzy search
 //   fuzzy(paths, query, n) -> the best matching paths, best first
 // The pure parts (rows, the log readers, extract, the parsers) are exported so
 // the mod's test harness can hold them against upstream's own cases.
 
 import { agents, exec, focused, hc, home, panes, readTextFile, spaces, terminalRows, terminals } from "herdr";
 import * as fs from "fs/promises";
-import { canonical, child, inside, join, key, same, statePath, windows } from "./path.js";
+import { script } from "./host.js";
+import { canonical, basename, child, dirname, inside, join, key, same, statePath, windows } from "./path.js";
+import { manifestPaths, readProjects, reposInDirectory } from "./tmr.js";
 
 const NOTHING_TO_PICK = "nothing yet: no session log, no git changes, no paths on the agent's screen";
 const NO_AGENT = "No agent in this space";
 const DEFAULT_MAX_FILES = 20;
 const DEFAULT_FUZZY_LIMIT = 100;
+// How many files a folder that is no repository lists for the search.
+const FOLDER_FILES = 20000;
 // The environment the agent log roots come from (herdr-nvim's `Env::from_os`).
 const ENV_NAMES = ["PI_CODING_AGENT_DIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME"];
 // A batch's script, encoded for PowerShell, has to fit one command line.
@@ -1000,9 +1010,10 @@ export function rows(input) {
     const changed = keySet(git.changed);
     const committed = keySet(git.committed);
     const stats = keyStats(git.stats);
+    const roots = git.repos?.length ? git.repos : git.toplevel ? [git.toplevel] : [];
     for (const row of out) {
       const k = key(row.path);
-      const inRepo = Boolean(git.toplevel) && inside(row.path, git.toplevel);
+      const inRepo = roots.some((root) => inside(row.path, root));
       const isChanged = changed.has(k);
       // A write over a file git already had: an edit, not a new file.
       if (row.kind === "created" && stats.has(k)) row.kind = "edited";
@@ -1085,11 +1096,32 @@ export function fuzzy(paths, query, limit = DEFAULT_FUZZY_LIMIT) {
 // git (src/gitscan.rs)
 // ---------------------------------------------------------------------------
 
-const gitRun = (args) => exec("git", args).catch(() => null);
+// Git reads are quick one at a time and slow in a crowd (starting a dozen
+// processes at once costs far more than the reads): a handful run at a time.
+const GIT_READERS = 4;
+let gitRunning = 0;
+const gitWaiting = [];
+
+function limited(job) {
+  return new Promise((resolve, reject) => {
+    const start = () => {
+      gitRunning++;
+      job().then(resolve, reject).finally(() => {
+        gitRunning--;
+        gitWaiting.shift()?.();
+      });
+    };
+    if (gitRunning < GIT_READERS) start();
+    else gitWaiting.push(start);
+  });
+}
+
+const gitRun = (args) => limited(() => exec("git", args).catch(() => null));
 
 const gitPath = (toplevel, relativePath) => canonical(join(toplevel, relativePath));
 
 // `git status --porcelain`: `XY PATH`, or `XY OLD -> NEW` for a rename.
+// `tracked` is false for a file git does not know yet (`??`).
 function parseStatusPorcelain(output, toplevel) {
   const out = [];
   for (const raw of String(output ?? "").split("\n")) {
@@ -1097,7 +1129,7 @@ function parseStatusPorcelain(output, toplevel) {
     if (line.length <= 3) continue;
     const rest = line.slice(3);
     const arrow = rest.lastIndexOf(" -> ");
-    out.push(gitPath(toplevel, arrow >= 0 ? rest.slice(arrow + 4) : rest));
+    out.push({ path: gitPath(toplevel, arrow >= 0 ? rest.slice(arrow + 4) : rest), tracked: line.slice(0, 2) !== "??" });
   }
   return out;
 }
@@ -1157,44 +1189,198 @@ async function gitToplevel(cwd) {
   return top || null;
 }
 
-// What git says about the repo `toplevel` is: its changes, its diff stats and
-// its files. Never mutates: status, diff and ls-files only. `files: false`
-// leaves the file list out, for a caller that searches the repo itself.
-async function gitFacts(toplevel, { files: wantFiles = true } = {}) {
-  if (!toplevel) return null;
-  const [status, numstat, files] = await Promise.all([
-    gitRun(["--no-optional-locks", "-C", toplevel, "status", "--porcelain"]),
-    gitRun(["-C", toplevel, "diff", "HEAD", "--numstat"]),
-    wantFiles ? gitRun(["-C", toplevel, "ls-files", "--cached", "--others", "--exclude-standard", "-z"]) : null,
+// The repository of `repos` that holds `path`: the deepest one (a TMR
+// project checked out inside another one owns the files in it), or null.
+function ownerIndex(repos) {
+  const roots = repos.map((repo) => {
+    const k = key(repo.root);
+    return { repo, k, prefix: k.endsWith("/") ? k : `${k}/` };
+  });
+  return (path) => {
+    const k = key(path);
+    let owner = null;
+    for (const root of roots) {
+      if (k !== root.k && !k.startsWith(root.prefix)) continue;
+      if (!owner || root.k.length > owner.k.length) owner = root;
+    }
+    return owner?.repo ?? null;
+  };
+}
+
+// What git says about the repositories `repos` holds, merged into the one
+// shape `rows()` reads: their changes, the diff statistics of the ones with
+// tracked changes, and their files. Never mutates: status, diff and ls-files
+// only. `files: false` leaves the file lists out, for a caller that searches
+// the repositories itself.
+async function gitFacts(repos, { files: wantFiles = true } = {}) {
+  if (!repos.length) return null;
+  // What a repository says about a file another one holds (a project checked
+  // out inside it, not ignored there) belongs to that other repository.
+  const owner = ownerIndex(repos);
+  const own = (repo, path) => {
+    const holder = owner(path);
+    return !holder || holder.root === repo.root;
+  };
+  const statuses = await Promise.all(repos.map((repo) =>
+    gitRun(["--no-optional-locks", "-C", repo.root, "status", "--porcelain"])));
+  const entries = repos.map((repo, i) => (statuses[i]?.code === 0
+    ? parseStatusPorcelain(statuses[i].stdout, repo.root).filter((entry) => own(repo, entry.path))
+    : []));
+  // A repository whose changes are all untracked files has no diff to read,
+  // and a brand-new one has no HEAD: neither is an error.
+  const tracked = repos.filter((_, i) => entries[i].some((entry) => entry.tracked));
+  const [numstats, lists] = await Promise.all([
+    Promise.all(tracked.map((repo) => gitRun(["-C", repo.root, "diff", "HEAD", "--numstat"]))),
+    wantFiles
+      ? Promise.all(repos.map((repo) => gitRun(["-C", repo.root, "ls-files", "--cached", "--others", "--exclude-standard", "-z"])))
+      : null,
   ]);
+  const stats = new Map();
+  tracked.forEach((repo, i) => {
+    if (numstats[i]?.code !== 0) return;
+    for (const [path, value] of parseDiffNumstat(numstats[i].stdout, repo.root)) {
+      if (own(repo, path)) stats.set(path, value);
+    }
+  });
+  const seen = new Set();
+  const files = [];
+  if (lists) {
+    repos.forEach((repo, i) => {
+      if (lists[i]?.code !== 0) return;
+      for (const path of parseLsFilesZ(lists[i].stdout, repo.root)) {
+        if (!own(repo, path)) continue;
+        const k = key(path);
+        if (seen.has(k)) continue;
+        seen.add(k);
+        files.push(path);
+      }
+    });
+  }
   return {
-    toplevel,
-    changed: status?.code === 0 ? parseStatusPorcelain(status.stdout, toplevel) : [],
-    // A brand-new repo has no HEAD: no diff stats, not an error.
-    stats: numstat?.code === 0 ? parseDiffNumstat(numstat.stdout, toplevel) : new Map(),
-    files: files?.code === 0 ? parseLsFilesZ(files.stdout, toplevel) : [],
+    toplevel: repos[0].root,
+    repos: repos.map((repo) => repo.root),
+    changed: entries.flat().map((entry) => entry.path),
+    stats,
+    files,
     committed: [],
   };
 }
 
-async function committedSince(toplevel, since) {
-  const result = await gitRun(["-C", toplevel, "log", "--name-only", "--pretty=format:commit", `--since=@${since}`]);
-  return result?.code === 0 ? parseLogNameOnly(result.stdout, toplevel) : [];
+// A folder that is no repository: nothing is changed and nothing is
+// committed, and its files are the files under it.
+async function folderFacts(scope) {
+  return { toplevel: null, repos: [], changed: [], stats: new Map(), files: await repoFiles(scope), committed: [] };
 }
 
-async function firstChangedLines(toplevel, paths) {
-  if (!paths.length) return new Map();
-  const result = await gitRun(["--no-optional-locks", "-C", toplevel, "diff", "HEAD", "-U0", "--no-color", "--no-ext-diff", "--", ...paths]);
-  return result?.code === 0 ? parseFirstChangedLines(result.stdout, toplevel) : new Map();
+// What was committed since `since` in the repositories that hold `paths`.
+async function committedSince(repos, since, paths) {
+  if (!repos.length) return [];
+  const owner = ownerIndex(repos);
+  const wanted = new Map();
+  for (const path of paths) {
+    const repo = owner(path);
+    if (repo) wanted.set(repo.root, repo);
+  }
+  const list = [...wanted.values()];
+  const logs = await Promise.all(list.map((repo) =>
+    gitRun(["-C", repo.root, "log", "--name-only", "--pretty=format:commit", `--since=@${since}`])));
+  return list.flatMap((repo, i) => (logs[i]?.code === 0 ? parseLogNameOnly(logs[i].stdout, repo.root) : []));
 }
 
-// The repo's files, absolute, as `git ls-files` lists them (tracked and
-// untracked, git-ignored ones left out).
-export async function repoFiles(repo) {
-  if (!repo) return [];
-  const toplevel = canonical(repo);
-  const result = await gitRun(["-C", toplevel, "ls-files", "--cached", "--others", "--exclude-standard", "-z"]);
-  return result?.code === 0 ? parseLsFilesZ(result.stdout, toplevel) : [];
+// The first hunk's new-side start for each of `paths`, each asked of the
+// repository that holds it.
+async function firstChangedLines(repos, paths) {
+  if (!repos.length || !paths.length) return new Map();
+  const owner = ownerIndex(repos);
+  const groups = new Map();
+  for (const path of paths) {
+    const repo = owner(path);
+    if (!repo) continue;
+    if (!groups.has(repo.root)) groups.set(repo.root, { repo, paths: [] });
+    groups.get(repo.root).paths.push(path);
+  }
+  const list = [...groups.values()];
+  const diffs = await Promise.all(list.map(({ repo, paths: of }) =>
+    gitRun(["--no-optional-locks", "-C", repo.root, "diff", "HEAD", "-U0", "--no-color", "--no-ext-diff", "--", ...of])));
+  const lines = new Map();
+  list.forEach(({ repo }, i) => {
+    if (diffs[i]?.code !== 0) return;
+    for (const [path, line] of parseFirstChangedLines(diffs[i].stdout, repo.root)) lines.set(path, line);
+  });
+  return lines;
+}
+
+// The repositories `scope` names: what `gather` answered as its `scope`, a
+// repository root, or a list of either.
+function reposOf(scope) {
+  if (!scope) return [];
+  if (isString(scope)) return [{ root: canonical(scope), kind: "git" }];
+  if (Array.isArray(scope)) return scope.map((entry) => (isString(entry) ? { root: canonical(entry), kind: "git" } : entry));
+  return scope.repos ?? [];
+}
+
+function rootOf(scope) {
+  if (!scope) return null;
+  return canonical(isString(scope) ? scope : scope.root ?? "");
+}
+
+// The files a workspace holds, for the picker's search: every repository's
+// `git ls-files` (tracked and untracked, git-ignored ones left out), or, in
+// a folder that is no repository, the files under it.
+export async function repoFiles(scope) {
+  const repos = reposOf(scope);
+  if (repos.length) {
+    const owner = ownerIndex(repos);
+    const lists = await Promise.all(repos.map((repo) =>
+      gitRun(["-C", repo.root, "ls-files", "--cached", "--others", "--exclude-standard", "-z"])));
+    const seen = new Set();
+    const out = [];
+    repos.forEach((repo, i) => {
+      if (lists[i]?.code !== 0) return;
+      for (const path of parseLsFilesZ(lists[i].stdout, repo.root)) {
+        // A file of a project checked out inside this one is that project's.
+        const holder = owner(path);
+        if (holder && holder.root !== repo.root) continue;
+        const k = key(path);
+        if (seen.has(k)) continue;
+        seen.add(k);
+        out.push(path);
+      }
+    });
+    return out;
+  }
+  const root = rootOf(scope);
+  if (!root) return [];
+  const out = await script("files", [root, String(FOLDER_FILES)]).catch(() => null);
+  return (out?.files ?? []).map((name) => canonical(child(root, name)));
+}
+
+// The workspace `dir` is:
+//   tmr   – the TMR projects checked out in it or below it (a tmr.yml above
+//           it lists them; the TMR shell repository is not one of them);
+//   git   – the Git repository it is in, when no tmr.yml describes it;
+//   files – a plain folder, when it is in no repository at all.
+// `reads` are the answers to `manifests` (the tmr.yml files that may
+// describe it, nearest first) and `top` the repository `dir` is in.
+function scopeOf(dir, manifests, reads, top) {
+  const root = canonical(dir ?? "");
+  const index = reads.findIndex((read) => read?.ok && isString(read.text) && read.text.length > 0);
+  if (index >= 0) {
+    let repos = null;
+    try {
+      repos = readProjects(dirname(manifests[index]), reads[index].text);
+    } catch {
+      repos = null;
+    }
+    // SVN projects are left out for now: only Git checkouts are read.
+    const scoped = reposInDirectory(repos ?? [], root).filter((repo) => repo.kind === "git");
+    if (scoped.length) return { mode: "tmr", root, manifest: manifests[index], repos: scoped };
+  }
+  if (top) {
+    const name = basename(top);
+    return { mode: "git", root: top, manifest: null, repos: [{ root: top, label: name, kind: "git", name, expectedBranch: null }] };
+  }
+  return { mode: "files", root, manifest: null, repos: [] };
 }
 
 // ---------------------------------------------------------------------------
@@ -1686,11 +1872,13 @@ function listed(rowsOut, maxFiles) {
   return shown.slice(0, maxFiles).concat(rowsOut.filter((row) => row.kind === "repo"));
 }
 
-function answer(rowsOut, { repo = null, guessed = false, note = null, maxFiles = DEFAULT_MAX_FILES, empty = null } = {}) {
+function answer(rowsOut, { repo = null, scope = null, guessed = false, note = null, maxFiles = DEFAULT_MAX_FILES, empty = null } = {}) {
   const shown = rowsOut.filter((row) => row.kind !== "repo");
   return {
     rows: listed(rowsOut, maxFiles),
-    repo,
+    // The workspace's root: what a row's path is shown relative to.
+    repo: scope?.root ?? repo,
+    scope,
     guessed: Boolean(guessed),
     empty: shown.length ? null : (empty ?? note ?? NOTHING_TO_PICK),
     note: note ?? null,
@@ -1761,6 +1949,10 @@ export async function gather(ctx = {}) {
 
   const nvim = nvimFolder(ctx.tab);
   const toplevel = gitToplevel(cwd);
+  // The tmr.yml files that may describe this folder, read with the same batch.
+  const manifests = manifestPaths(cwd);
+  const manifestFrom = ops.length;
+  ops.push(...manifests.map((path) => ({ kind: "read", path })));
   const [answers, top, folder] = await Promise.all([
     io(ops),
     toplevel,
@@ -1792,13 +1984,17 @@ export async function gather(ctx = {}) {
     agent.reported = agent.pid === null ? null : resumeOf(agent.address, agent.pid);
   });
 
-  // The repo's file list is only for the rows a caller lists; a caller that
-  // searches the repo itself (the mod's picker does) does not need it here.
-  const git = gitFacts(top, { files: ctx.repoRows !== false });
+  const scope = scopeOf(cwd, manifests, answers.slice(manifestFrom), top);
+  // The repositories' file lists are only for the rows a caller lists; a
+  // caller that searches them itself (the mod's picker does) does not need
+  // them here.
+  const git = scope.repos.length
+    ? gitFacts(scope.repos, { files: ctx.repoRows !== false })
+    : ctx.repoRows !== false ? folderFacts(scope) : null;
   const mined = await mine(facts, agentEnv);
   const screen = mined.hasLog ? [] : tokensIn(await screenText(address));
   const tab = tabFolder(ctx, agentSpace);
-  const bases = (agentCwd) => [folder, agentCwd ?? cwd, top, tab];
+  const bases = (agentCwd) => [folder, agentCwd ?? cwd, scope.root, tab];
   const cache = StatCache();
 
   const touchPaths = await resolveAll(mined.touches, bases, cache);
@@ -1815,7 +2011,7 @@ export async function gather(ctx = {}) {
   const build = (gitFactsNow) => rows({ touches, hasLog: mined.hasLog, screen: mentions, git: gitFactsNow, exists: cache.exists, mtime: cache.mtime });
 
   // The agent's own files are ready before git answers: say so, then wait.
-  ctx.send?.({ ...answer(build(null), { repo: top, guessed: Boolean(mined.note && mined.hasLog), note: mined.note, maxFiles }), partial: true });
+  ctx.send?.({ ...answer(build(null), { scope, guessed: Boolean(mined.note && mined.hasLog), note: mined.note, maxFiles }), partial: true });
 
   const factsNow = await git;
   let all = null;
@@ -1825,19 +2021,20 @@ export async function gather(ctx = {}) {
     // An edit git shows no change for may have been committed since: only
     // then is the log of what was committed worth reading.
     const since = mined.touches.map((touch) => touch.at).filter((at) => at !== null && at !== undefined);
-    if (since.length && all.some((row) => row.kind === "undone")) {
-      factsNow.committed = await committedSince(top, Math.min(...since));
+    const undone = all.filter((row) => row.kind === "undone").map((row) => row.path);
+    if (since.length && undone.length) {
+      factsNow.committed = await committedSince(scope.repos, Math.min(...since), undone);
       all = build(factsNow);
     }
   }
   if (!all) all = build(factsNow);
-  if (factsNow) {
+  if (factsNow && scope.repos.length) {
     // Changed rows open at their first changed line.
     const changed = all.filter((row) => row.kind !== "repo").slice(0, maxFiles)
       .filter((row) => row.line === null && row.diff_stat !== null)
       .map((row) => row.path);
-    const lines = await firstChangedLines(top, changed);
+    const lines = await firstChangedLines(scope.repos, changed);
     for (const row of all) if (row.line === null) row.line = lines.get(key(row.path)) ?? null;
   }
-  return answer(all, { repo: top, guessed: Boolean(mined.note && mined.hasLog), note: mined.note, maxFiles });
+  return answer(all, { scope, guessed: Boolean(mined.note && mined.hasLog), note: mined.note, maxFiles });
 }

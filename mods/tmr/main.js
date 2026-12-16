@@ -2,7 +2,7 @@ import { View, div } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, Scrollbar, v_virtual_list } from "gpui-base";
 import { appHome, checking, closeOverlay, exec, focused, layout, notify, openOverlay, panes, props, readTextFile, run, setShared, settings, shared, spaces, terminals, theme, window } from "herdr";
 import { previewRows, splitRows } from "./diff.js";
-import { commitFileDiff, fileDiff, findManifest, gitBranches, gitCommit, gitHistory, readProjects, rebaseRepository, repoLineStats, reposInDirectory, repoStatus, switchGitBranch, updateRepository } from "./scan.js";
+import { baseName, commitFileDiff, fileDiff, findManifest, gitBranches, gitCommit, gitHistory, gitToplevel, readProjects, rebaseRepository, repoLineStats, reposInDirectory, repoStatus, slashPath, switchGitBranch, updateRepository } from "./scan.js";
 import { Viewer } from "./viewer.js";
 
 const REFRESH_INTERVAL = 30000;
@@ -138,7 +138,7 @@ function revisionLabel(repo, t) {
 
 function repositoryVersion(repo, t) {
   return h_flex().min_w(0).gap(5).items_center().text_size(11).text_color(t.dim)
-    .child(div().flex_none().child(repo.kind.toUpperCase()))
+    .child(div().flex_none().child(repo.kind === "files" ? "FOLDER" : repo.kind.toUpperCase()))
     .when(Boolean(repo.revision), el => el
       .child(div().flex_none().child("·"))
       .child(revisionLabel(repo, t).when(Boolean(repo.expectedBranch), label =>
@@ -170,6 +170,9 @@ export default class Tmr extends View {
     this.diffView = props()?.diffView;
     this.results = [];
     this.manifestRepos = [];
+    // What the workspace is: "tmr" (a tmr.yml above it), "git" (the
+    // repository it is in) or "files" (a folder that is no repository).
+    this.mode = null;
     this.allChanges = this.panel;
     this.nextRefresh = 0;
     this.history = null;
@@ -216,6 +219,7 @@ export default class Tmr extends View {
     this.results = [];
     this.manifestRepos = [];
     this.manifestPath = "";
+    this.mode = null;
     this.note = "";
     this.allChanges = true;
     this.showRepositories = false;
@@ -261,12 +265,24 @@ export default class Tmr extends View {
     }
   }
 
+  // What a write in this workspace is tracked by: its manifest, or its one repository.
+  get writeKey() {
+    if (this.manifestPath) return this.manifestPath.toLowerCase();
+    const root = this.results[0]?.root;
+    return root ? (this.mode ?? "git") + ":" + root.toLowerCase() : "";
+  }
+
   get busy() {
-    return this.switching || this.updateReport?.running || activeWrites.has(this.manifestPath?.toLowerCase());
+    return this.switching || this.updateReport?.running || activeWrites.has(this.writeKey);
+  }
+
+  // What the workspace is, for the header.
+  title() {
+    return this.mode === "git" ? "Git" : this.mode === "files" ? "Files" : "TMR";
   }
 
   setDirectoryScope(currentDirectoryOnly, cx) {
-    if (this.busy || this.loading || !this.manifestPath || this.currentDirectoryOnly === currentDirectoryOnly) return;
+    if (this.busy || this.loading || this.mode !== "tmr" || this.currentDirectoryOnly === currentDirectoryOnly) return;
     this.currentDirectoryOnly = currentDirectoryOnly;
     if (this.scopeStorageKey) localStorage.setItem(this.scopeStorageKey, currentDirectoryOnly ? "directory" : "all");
     this.showUpdateReport = false;
@@ -300,7 +316,7 @@ export default class Tmr extends View {
   // Rescan only the repositories a write touched instead of the whole manifest.
   refreshRepos(roots, cx) {
     if (this.panel && (focused()?.space ?? null) !== this.spaceId) return;
-    if (this.loading || this.busy || !this.manifestPath) return;
+    if (this.loading || this.busy || !this.results.length) return;
     const targets = this.results.filter(repo => roots.includes(repo.root));
     if (!targets.length) return this.refresh(cx);
     const job = {};
@@ -349,8 +365,8 @@ export default class Tmr extends View {
       cx.notify();
       return;
     }
-    if (space?.machine || start.startsWith("/")) {
-      this.note = "Open a local Windows workspace for TMR.";
+    if (space?.machine) {
+      this.note = "Open a local workspace for TMR.";
       cx.notify();
       return;
     }
@@ -363,22 +379,30 @@ export default class Tmr extends View {
     cx.spawn(async cx => {
       this.detectNvim(cx);
       try {
+        // A TMR workspace; else the Git repository the folder is in; else the
+        // folder itself, as a plain list of its files.
         const manifest = await findManifest(start, readTextFile);
         if (this.scanJob !== job) return;
-        if (!manifest) {
-          this.results = [];
-          this.manifestRepos = [];
+        let scoped;
+        if (manifest) {
+          this.mode = "tmr";
+          this.manifestPath = manifest.path;
+          this.manifestDirectory = manifest.directory;
+          this.manifestRepos = manifest.repos;
+          scoped = this.currentDirectoryOnly ? reposInDirectory(manifest.repos, start) : manifest.repos;
+        } else {
+          const top = await gitToplevel(exec, start);
+          if (this.scanJob !== job) return;
+          const root = slashPath(top ?? start);
+          const name = baseName(root);
+          this.mode = top ? "git" : "files";
           this.manifestPath = "";
-          this.selectRepo(null);
-          this.note = "No tmr.yml found above " + start;
-          return;
+          this.manifestDirectory = "";
+          this.manifestRepos = [];
+          scoped = [{ root, label: name, kind: top ? "git" : "files", name, expectedBranch: null }];
         }
-        this.manifestPath = manifest.path;
-        this.manifestDirectory = manifest.directory;
         this.workspaceDirectory = start;
-        this.manifestRepos = manifest.repos;
         const previous = new Map(this.results.map(repo => [repo.root, repo]));
-        const scoped = this.currentDirectoryOnly ? reposInDirectory(manifest.repos, start) : manifest.repos;
         const repos = scoped.map(repo => {
           const old = previous.get(repo.root);
           return { ...(old?.kind === repo.kind ? old : {}), ...repo, pending: true };
@@ -417,6 +441,7 @@ export default class Tmr extends View {
         this.results = [];
         this.manifestRepos = [];
         this.manifestPath = "";
+        this.mode = null;
         this.selectRepo(null);
         this.note = errorMessage(error);
       } finally {
@@ -475,7 +500,7 @@ export default class Tmr extends View {
     const branch = picker.target;
     if (this.panel && focused()?.space !== this.spaceId) return;
     if (this.branchPicker !== picker || !branch || branch.current || this.busy || this.loading || repo.error) return;
-    const key = this.manifestPath.toLowerCase();
+    const key = this.writeKey;
     activeWrites.add(key);
     this.switching = true;
     picker.switchError = "";
@@ -495,12 +520,11 @@ export default class Tmr extends View {
 
   runRepos(kind, repoRoot, cx) {
     if (this.panel && focused()?.space !== this.spaceId) return;
-    if (this.loading || this.busy || !this.manifestPath || !this.results.length) return;
+    if (this.loading || this.busy || !this.mode || this.mode === "files" || !this.results.length) return;
     const run = RUNS[kind];
-    const manifestPath = this.manifestPath;
     const manifestDirectory = this.manifestDirectory;
     const scopeDirectory = this.currentDirectoryOnly ? this.workspaceDirectory : null;
-    const key = manifestPath.toLowerCase();
+    const key = this.writeKey;
     const report = { kind, running: true, rows: [], total: 0 };
     this.updateReport = report;
     this.showUpdateReport = true;
@@ -510,10 +534,21 @@ export default class Tmr extends View {
     cx.notify();
     cx.spawn(async cx => {
       try {
-        const text = await readTextFile(manifestPath);
-        if (text === null) throw new Error("The TMR manifest is missing.");
-        const repos = readProjects(manifestDirectory, text);
-        const scope = scopeDirectory ? reposInDirectory(repos, scopeDirectory) : repos;
+        let repos;
+        let scope;
+        if (this.mode === "tmr") {
+          const text = await readTextFile(this.manifestPath);
+          if (text === null) throw new Error("The TMR manifest is missing.");
+          repos = readProjects(manifestDirectory, text);
+          scope = scopeDirectory ? reposInDirectory(repos, scopeDirectory) : repos;
+        } else {
+          // One repository, and no manifest to read again.
+          repos = this.results.map(repo => ({
+            root: repo.root, label: repo.label, kind: repo.kind, name: repo.name,
+            expectedBranch: repo.expectedBranch ?? null
+          }));
+          scope = repos;
+        }
         const targets = repoRoot ? scope.filter(repo => repo.root === repoRoot) : scope;
         if (!targets.length) throw new Error(repoRoot ? "The selected repository is no longer in scope."
           : scopeDirectory ? "No TMR repositories in the current directory." : "No repositories in tmr.yml.");
@@ -796,12 +831,14 @@ export default class Tmr extends View {
   }
 
   emptyScopeMessage() {
+    if (this.mode === "git") return "No local changes.";
+    if (this.mode === "files") return "This folder has no files.";
     return this.currentDirectoryOnly && this.manifestPath
       ? "No TMR repositories in the current directory." : "No repositories in tmr.yml.";
   }
 
   renderRepositoryList(t, fileCount) {
-    if (!this.manifestPath) return message(this.note || (this.loading ? "Reading tmr.yml…" : this.emptyScopeMessage()), t);
+    if (!this.mode) return message(this.note || (this.loading ? "Reading the workspace…" : "Open a Herdr workspace with a local folder."), t);
 
     return v_flex().p(5)
       .child(h_flex().id("all-changes").px(8).py(7).gap(6).items_center().rounded(5)
@@ -815,7 +852,7 @@ export default class Tmr extends View {
           this.history = null;
           cx.notify();
         })
-        .child(div().flex_1().font_medium().child("All changes"))
+        .child(div().flex_1().font_medium().child(this.mode === "files" ? "All files" : "All changes"))
         .child(div().flex_none().text_size(11).text_color(fileCount ? t.accent : t.muted).child(String(fileCount))))
       .when(!this.results.length && !this.allChanges, el => el.child(message(this.emptyScopeMessage(), t)))
       .children(this.results.map(repo => {
@@ -907,12 +944,13 @@ export default class Tmr extends View {
       }
     }
     const statusWarning = errors ? `Status unavailable for ${errors} ${errors === 1 ? "repository" : "repositories"}.` : "";
-    const empty = this.loading ? "Reading repository status…" : this.results.length
-      ? statusWarning || "No local changes." : this.emptyScopeMessage();
+    const plain = this.mode === "files";
+    const empty = this.loading ? (plain ? "Reading the folder…" : "Reading repository status…") : this.results.length
+      ? statusWarning || (plain ? "This folder has no files." : "No local changes.") : this.emptyScopeMessage();
     const id = "tmr-all-files";
 
     return v_flex().size_full().min_h(0)
-      .child(div().flex_none().px(10).py(7).border_b(1).border_color(t.border).font_semibold().child("All changes"))
+      .child(div().flex_none().px(10).py(7).border_b(1).border_color(t.border).font_semibold().child(plain ? "All files" : "All changes"))
       .child(rows.length === 0 ? message(empty, t) : div().flex_1().min_h(0).relative()
         .child(v_virtual_list(id, rows.length, FILE_ROW_HEIGHT, i => rows[i].key,
           range => rows.slice(range.start, range.end).map(({ repo, file }) => file
@@ -931,7 +969,9 @@ export default class Tmr extends View {
 
   renderFiles(repo, t) {
     const files = repo.files ?? [];
-    const status = repo.error || (repo.pending ? "Reading repository status…" : "No local changes.");
+    const plain = repo.kind === "files";
+    const status = repo.error || (repo.pending ? (plain ? "Reading the folder…" : "Reading repository status…")
+      : plain ? "This folder has no files." : "No local changes.");
     const list = files.length === 0 ? message(status, t)
       : v_flex().children(files.slice(0, FILE_LIMIT).map(file =>
         this.renderFileRow(repo, file, t).id("file/" + file.path)
@@ -947,7 +987,7 @@ export default class Tmr extends View {
               !this.busy && !this.loading))))
         .child(h_flex().flex_wrap().gap(6).items_center()
           .child(div().flex_1().min_w(0).child(repositoryVersion(repo, t)))
-          .when(repo.kind === "git" && Boolean(repo.expectedBranch), el => el.child(
+          .when(repo.kind === "git", el => el.child(
             action("rebase-repository", "Rebase", t, (_event, cx) => this.runRepos("rebase", repo.root, cx),
               !this.busy && !this.loading)))
           .when(repo.kind === "git" && !repo.error, el => el.child(
@@ -1030,21 +1070,23 @@ export default class Tmr extends View {
           if (this.visible()) this.syncPanelSpace(cx);
         });
       }
-      return root.child(message(writing ? "Finishing work in the previous space…" : "Reading tmr.yml…", t));
+      return root.child(message(writing ? "Finishing work in the previous space…" : "Reading the workspace…", t));
     }
 
     const repo = this.results.find(repo => repo.root === this.repoRoot);
     const fileCount = this.results.reduce((total, repo) => total + (repo.files?.length ?? 0), 0);
-    const scopeEnabled = Boolean(this.manifestPath && !this.loading && !this.busy);
+    const scopeEnabled = Boolean(this.mode === "tmr" && !this.loading && !this.busy);
     const showDiff = Boolean(repo && this.selectedFile);
+    const where = this.manifestPath || this.results[0]?.root || "";
     root.child(v_flex().flex_none().min_w(0).px(10).py(7).gap(6).border_b(1).border_color(t.border)
       .child(h_flex().gap(5).items_center()
-        .child(div().flex_1().font_semibold().child("TMR"))
+        .child(div().flex_1().font_semibold().child(this.title()))
         .child(this.renderRefresh(t))
-        .child(this.renderRun("update", t))
-        .child(this.renderRun("rebase", t)))
-      .when(Boolean(this.manifestPath), el => el
-        .child(div().truncate().text_size(11).text_color(t.muted).tooltip(this.manifestPath).child(this.manifestPath))
+        .when(this.mode !== "files", el => el
+          .child(this.renderRun("update", t))
+          .child(this.renderRun("rebase", t))))
+      .child(div().truncate().text_size(11).text_color(t.muted).tooltip(where).child(where))
+      .when(this.mode === "tmr", el => el
         .child(this.renderScope(t, scopeEnabled))
         .child(h_flex().items_center().gap(6)
           .child(action("tmr-panel-repositories", this.showRepositories ? "Back to changes" : "Repositories", t, (_event, cx) => {
@@ -1061,7 +1103,7 @@ export default class Tmr extends View {
     if (this.showUpdateReport) body.child(this.renderUpdateReport(t));
     else if (this.branchPicker && repo) body.child(this.renderBranchPicker(repo, t));
     else if (this.history) body.child(this.renderHistory(t));
-    else if (this.showRepositories || !this.manifestPath) {
+    else if (this.showRepositories || !this.mode) {
       body.child(scroll("tmr-panel-repositories", this.renderRepositoryList(t, fileCount)));
     } else {
       body.child(h_flex().flex_1().min_h(0).min_w(0)
@@ -1083,19 +1125,21 @@ export default class Tmr extends View {
     const repo = this.results.find(repo => repo.root === this.repoRoot);
     const changed = this.results.filter(repo => repo.files?.length).length;
     const fileCount = this.results.reduce((total, repo) => total + (repo.files?.length ?? 0), 0);
-    const showAllChanges = Boolean(this.allChanges && this.manifestPath);
-    const scopeEnabled = Boolean(this.manifestPath && !this.loading && !this.busy);
+    const showAllChanges = Boolean(this.allChanges && this.mode === "tmr");
+    const scopeEnabled = Boolean(this.mode === "tmr" && !this.loading && !this.busy);
+    const where = this.manifestPath || this.results[0]?.root || "";
     return v_flex().id("tmr").size_full().min_h(0).min_w(0).overflow_hidden()
       .bg(t.background).text_color(t.foreground).text_size(13)
       .child(h_flex().flex_none().h(43).px(10).gap(12).items_center().border_b(1).border_color(t.border)
-        .child(div().flex_none().font_semibold().child("TMR"))
-        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.muted).child(this.manifestPath ?? ""))
-        .when(Boolean(this.manifestPath), el => el.child(this.renderScope(t, scopeEnabled)))
-        .when(Boolean(this.manifestPath), el => el.child(div().flex_none().text_size(11).text_color(t.muted)
+        .child(div().flex_none().font_semibold().child(this.title()))
+        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.muted).child(where))
+        .when(this.mode === "tmr", el => el.child(this.renderScope(t, scopeEnabled)))
+        .when(this.mode === "tmr", el => el.child(div().flex_none().text_size(11).text_color(t.muted)
           .child(changed + " changed / " + this.results.length + " repos")))
         .child(this.renderRefresh(t))
-        .child(this.renderRun("update", t))
-        .child(this.renderRun("rebase", t)))
+        .when(this.mode !== "files", el => el
+          .child(this.renderRun("update", t))
+          .child(this.renderRun("rebase", t))))
       .child(h_flex().flex_1().min_h(0).min_w(0)
         .child(div().w(226).flex_none().h_full().min_h(0).border_r(1).border_color(t.border)
           .child(scroll("tmr-repositories", this.renderRepositoryList(t, fileCount))))

@@ -24,7 +24,8 @@
 // (Files, cmd-e, the tree key, cmd-shift-e) or its nvim closes.
 //
 // It also takes `tmr-nvim.pick` (cmd-o: a file from the agent's output,
-// pick.js), `tmr-nvim.reveal` (cmd-shift-e, `<leader>E` in nvim):
+// pick.js), `tmr-nvim.compose` (alt-i: a message for an agent, written in a
+// Neovim buffer of its own; compose.js), `tmr-nvim.reveal` (cmd-shift-e, `<leader>E` in nvim):
 // open the pair if needed, then hand the tree the keyboard (`pane.go` right
 // from the tab's nvim pane, once the tree has been laid out); and
 // `tmr-nvim.toggle` (the tree key in nvim): that, or hide a tree that shows;
@@ -46,6 +47,7 @@ import { open, requestPath } from "./nvim.js";
 import { appConfig, treeMode } from "./ops.js";
 import { pick } from "./pick.js";
 import { openCard, welcome } from "./card.js";
+import { compose } from "./compose.js";
 import { wanted } from "./sync-rule.js";
 import { ended, filesButton, goToTree, hidePanel, nvimPanes, ownPanes, panelState, parkedNvim, previewPane, showFiles, unhideNvim } from "./panel.js";
 
@@ -88,6 +90,8 @@ export class Sync {
         const [verb, tab] = command.split(":");
         if (tab && verb !== "swap" && verb !== "open" && focused()?.tab !== tab) continue;
         if (verb === "pick") pick(place());
+        // A message for an agent, written in a Neovim buffer of its own.
+        else if (verb === "compose") await compose(place(), cx);
         else if (verb === "swap") await this.startSwap(tab, decodeURIComponent(command.split(":").slice(2).join(":")), cx);
         else if (verb === "reveal") await this.reveal(cx);
         // The key: the Files button (the panel and the tab's nvim together).
