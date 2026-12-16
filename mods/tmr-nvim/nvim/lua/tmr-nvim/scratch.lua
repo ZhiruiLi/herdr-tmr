@@ -1,11 +1,21 @@
--- The space's scratch notes, for a Neovim the person started themselves in a
--- Herdr terminal (the mod's own nvim opens them through the mod's command):
--- one Markdown file per space in ~/.config/tmr-nvim/scratch, named after the
--- space and its id. It is the file `tmr-nvim.scratch` (alt-m) opens, found
--- the way the mod finds it (scratch.js `scratchFile`).
+-- The space's scratch notes: one Markdown file per space in
+-- ~/.config/tmr-nvim/scratch, named after the space and its id, found the way
+-- the mod finds it (scratch.js `scratchFile`).
+--
+-- Open it the way you like (`open`): the buffer and the tab it is shown in
+-- are marked as scratch, so that everything else can ask (`is_buffer`,
+-- `is_tab`, `tab`, `buffer`) instead of keeping its own marks. No option of
+-- the buffer or of nvim is set here, but the tabline that shows a scratch
+-- tab's name (put back when no scratch tab is left) and the buffer's own
+-- autosave.
 local hc = require("tmr-nvim.hc")
 
 local M = {}
+
+-- The buffer and tab variable that marks a scratch; its value is the file's path.
+M.VAR = "tmr_nvim_scratch"
+-- What a scratch tab is called in the tabline.
+M.LABEL = "SCRATCH"
 
 local function str(v) return type(v) == "string" and v ~= "" and v or nil end
 local function obj(v) return type(v) == "table" and v or {} end
@@ -62,6 +72,210 @@ function M.file()
   end
   local stem = safe(vim.trim(space.name)):gsub("^%-+", ""):gsub("%-+$", "")
   return vim.fs.joinpath(folder, (stem ~= "" and stem .. "-" or "") .. id .. ".md")
+end
+
+-- ---------------------------------------------------------------------------
+-- Marks
+-- ---------------------------------------------------------------------------
+
+local function get_var(kind, handle, name)
+  local ok, value = pcall(vim.api[kind .. "_get_var"], handle, name)
+  return ok and value or nil
+end
+
+-- Whether the buffer (the current one by default) is a scratch.
+function M.is_buffer(bufnr)
+  return get_var("nvim_buf", bufnr or 0, M.VAR) ~= nil
+end
+
+-- Whether the tab (the current one by default) is a scratch tab.
+function M.is_tab(tabnr)
+  return get_var("nvim_tabpage", tabnr or 0, M.VAR) ~= nil
+end
+
+-- The scratch tab and its file's path, or nil.
+function M.tab()
+  for _, tab in ipairs(vim.api.nvim_list_tabpages()) do
+    local path = get_var("nvim_tabpage", tab, M.VAR)
+    if path then return tab, path end
+  end
+end
+
+-- A loaded scratch buffer and its file's path, or nil.
+function M.buffer()
+  for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+    local path = get_var("nvim_buf", buf, M.VAR)
+    if path then return buf, path end
+  end
+end
+
+-- Writes the buffer when it is left, when insert mode ends, and a second
+-- after a change made outside insert mode: a note is not something to lose.
+local function autosave(buf)
+  local group = vim.api.nvim_create_augroup("tmr_nvim_scratch_" .. buf, { clear = true })
+  local function save()
+    if not vim.api.nvim_buf_is_valid(buf) or not vim.bo[buf].modified then return end
+    if vim.api.nvim_buf_get_name(buf) == "" then return end
+    pcall(vim.api.nvim_buf_call, buf, function() vim.cmd("silent! write") end)
+  end
+  vim.api.nvim_create_autocmd({ "BufLeave", "BufWinLeave", "InsertLeave" }, { group = group, buffer = buf, callback = save })
+  local pending = false
+  vim.api.nvim_create_autocmd("TextChanged", {
+    group = group,
+    buffer = buf,
+    callback = function()
+      if pending then return end
+      pending = true
+      vim.defer_fn(function() pending = false; save() end, 1000)
+    end,
+  })
+end
+
+-- Marks the buffer and the tab as scratch: both get the variable, with the
+-- file's path. `opts.buf` and `opts.tab` default to the current ones, and
+-- `opts.path` to the buffer's own name, or to this space's scratch file when
+-- the buffer has none. The buffer is autosaved from then on.
+function M.mark(opts)
+  opts = opts or {}
+  local buf = opts.buf or vim.api.nvim_get_current_buf()
+  local tab = opts.tab or vim.api.nvim_get_current_tabpage()
+  local path = opts.path or vim.api.nvim_buf_get_name(buf)
+  if path == "" then path = M.file() end
+  vim.api.nvim_buf_set_var(buf, M.VAR, path)
+  vim.api.nvim_tabpage_set_var(tab, M.VAR, path)
+  autosave(buf)
+  return path
+end
+
+-- ---------------------------------------------------------------------------
+-- The tabline
+-- ---------------------------------------------------------------------------
+
+-- nvim has no name for a tab page, so a scratch tab's name is drawn here. The
+-- other tabs look as the default tabline draws them.
+local function plain_wins(tab)
+  return vim.tbl_filter(function(win)
+    return vim.api.nvim_win_get_config(win).relative == ""
+  end, vim.api.nvim_tabpage_list_wins(tab))
+end
+
+local function truncate(text, width)
+  while text ~= "" and vim.fn.strdisplaywidth(text) > width do
+    text = vim.fn.strcharpart(text, 0, vim.fn.strchars(text) - 1)
+  end
+  return text
+end
+
+local function tab_label(tab, width)
+  local wins = plain_wins(tab)
+  local modified = false
+  for _, win in ipairs(wins) do
+    if vim.bo[vim.api.nvim_win_get_buf(win)].modified then modified = true end
+  end
+  local prefix = #wins > 1 and tostring(#wins) or ""
+  if modified then prefix = prefix .. "+" end
+  if prefix ~= "" then prefix = prefix .. " " end
+  local name = vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(vim.api.nvim_tabpage_get_win(tab)))
+  local label = name == "" and "[No Name]" or vim.fn.pathshorten(vim.fn.fnamemodify(name, ":~"))
+  return truncate(prefix .. label, width)
+end
+
+-- The tabline with every scratch tab called SCRATCH.
+function M.tabline()
+  local tabs = vim.api.nvim_list_tabpages()
+  local cur = vim.api.nvim_get_current_tabpage()
+  -- As the default tabline does: the width shared by the tabs, 6 columns at least.
+  local width = math.max(math.floor((vim.o.columns - 1 + #tabs / 2) / #tabs), 6)
+  local parts = {}
+  for i, tab in ipairs(tabs) do
+    local hl = tab == cur and "%#TabLineSel#" or "%#TabLine#"
+    local label = M.is_tab(tab) and M.LABEL or tab_label(tab, width - 2)
+    parts[#parts + 1] = ("%%%dT%s %s %%T"):format(i, hl, label)
+  end
+  parts[#parts + 1] = "%#TabLineFill#%<"
+  if #tabs > 1 then parts[#parts + 1] = "%999XX%X" end
+  return table.concat(parts)
+end
+
+-- The 'tabline' this nvim had before the plugin drew one, and what it sets.
+local tabline_before, tabline_ours = nil, "%!v:lua.require('tmr-nvim').scratch_tabline()"
+
+local function show_tabline()
+  if tabline_before ~= nil then return end
+  tabline_before = vim.o.tabline
+  vim.o.tabline = tabline_ours
+  vim.api.nvim_create_autocmd("TabClosed", {
+    group = vim.api.nvim_create_augroup("tmr_nvim_scratch_tabline", { clear = true }),
+    callback = function() vim.schedule(restore_tabline) end,
+  })
+end
+
+function restore_tabline()
+  if tabline_before == nil or M.tab() then return end
+  -- Only what the plugin set is put back; a tabline set since is the person's.
+  if vim.o.tabline == tabline_ours then vim.o.tabline = tabline_before end
+  tabline_before = nil
+end
+
+-- ---------------------------------------------------------------------------
+-- Opening
+-- ---------------------------------------------------------------------------
+
+local function open_float(path)
+  local buf = vim.fn.bufadd(path)
+  vim.fn.bufload(buf)
+  local width = math.max(math.floor(vim.o.columns * 0.8), 20)
+  local height = math.max(math.floor(vim.o.lines * 0.8), 5)
+  return vim.api.nvim_open_win(buf, true, {
+    relative = "editor",
+    width = width,
+    height = height,
+    row = math.floor((vim.o.lines - height) / 2),
+    col = math.floor((vim.o.columns - width) / 2),
+    style = "minimal",
+    border = "rounded",
+  })
+end
+
+-- Opens the space's scratch notes the way `opts.how` says and marks the
+-- buffer and the tab it is shown in (`opts.path` defaults to this space's
+-- file). `how`:
+--   "tab"     a tab of its own, shown and called SCRATCH (the default; a
+--             scratch tab that is already there is shown, not doubled)
+--   "buffer"  the current window
+--   "split"   a split of the current window ("vsplit" for a vertical one)
+--   "float"   a floating window
+--   a function  called with the path; whatever it opens is marked
+-- Anything else raises a Lua error. No option of the buffer or of nvim is
+-- set; the file is made when it is first written (or by the autosave).
+function M.open(opts)
+  opts = opts or {}
+  local path = opts.path or M.file()
+  local how = opts.how or "tab"
+  if how == "tab" then
+    local tab = M.tab()
+    if tab then
+      vim.api.nvim_set_current_tabpage(tab)
+      show_tabline()
+      return path
+    end
+    vim.cmd("tabedit " .. vim.fn.fnameescape(path))
+    show_tabline()
+  elseif how == "buffer" then
+    vim.cmd("edit " .. vim.fn.fnameescape(path))
+  elseif how == "split" then
+    vim.cmd("split " .. vim.fn.fnameescape(path))
+  elseif how == "vsplit" then
+    vim.cmd("vsplit " .. vim.fn.fnameescape(path))
+  elseif how == "float" then
+    open_float(path)
+  elseif type(how) == "function" then
+    how(path)
+  else
+    error("tmr-nvim: unknown way to open the scratch notes: " .. tostring(how), 0)
+  end
+  M.mark({ path = path })
+  return path
 end
 
 return M

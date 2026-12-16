@@ -5,7 +5,9 @@
 
 import * as fs from "fs/promises";
 import { home, notify, run, spaces } from "herdr";
+import { openCard } from "./card.js";
 import { makeDir } from "./host.js";
+import { listenAddress, luaString, open, send, settings, terminalOf, usableNvim } from "./nvim.js";
 import { safeName } from "./path.js";
 
 // The folder the files are in.
@@ -31,9 +33,8 @@ export async function scratchFile(id, all = spaces()) {
   return found ? `${dir}/${found}` : `${dir}/${fileName(id, all)}`;
 }
 
-// Opens the space's scratch notes in the tab's nvim; `at` is where the key was
-// pressed. The controller opens it, as it does a picked file: nvim alone, the
-// Files panel as it is. The file is made when it is first written.
+// The key (alt-m): the space's scratch notes are opened by the controller
+// (`openScratch`), in a tab of the tab's nvim, called SCRATCH.
 export async function scratch(at) {
   if (!at?.tab || !at.space) return notify({ title: "tmr-nvim", body: "Open a tab first.", level: "warning" });
   if (!spaces().some((s) => s.id === at.space)) {
@@ -41,5 +42,24 @@ export async function scratch(at) {
   }
   await makeDir(scratchDir());
   const file = await scratchFile(at.space);
-  run(`tmr-nvim.open:${at.tab}:${encodeURIComponent(file)}::`);
+  run(`tmr-nvim.scratch-open:${at.tab}:${encodeURIComponent(file)}`);
+}
+
+// The controller's part of `tmr-nvim.scratch-open:<tab>:<path>`: the tab's
+// nvim, started when the tab has none, opens the notes in a tab of its own
+// (the Lua side marks the buffer and the tab, and calls the tab SCRATCH), and
+// its pane takes the keyboard.
+export async function openScratch(tab, path, cx) {
+  if (!tab || !path) return;
+  const nvim = await usableNvim(await settings());
+  if (nvim.missing) return openCard({ kind: "nvim", ...nvim.missing });
+  try {
+    const made = await open(tab, { path: null }, cx);
+    if (made?.missing) return openCard({ kind: "nvim", ...made.missing });
+    const terminal = terminalOf(tab);
+    const address = terminal?.labels?.["tmr-nvim.addr"] ?? listenAddress(tab);
+    await send(nvim.bin, address, `v:lua.require('tmr-nvim').scratch_open({ path = ${luaString(path)}, how = 'tab' })`, { retryMs: 8000, cx });
+  } catch (error) {
+    notify({ title: "tmr-nvim", body: String(error?.message ?? error), level: "error" });
+  }
 }

@@ -130,9 +130,24 @@ In both, **alt-y** copies the selected file's path to the clipboard: relative to
 
 **alt-m**, bound to `tmr-nvim.scratch`, opens the space's scratch notes in the tab's Neovim: one Markdown file per space, kept in `~/.config/tmr-nvim/scratch/` and never in the space's folder, so that it does not land in a project. The file is named after the space and its id, for example `CozyMain-sp3d58f72f320d10dd1fdc80846829389c.md`. The id is what tells the files apart, so two spaces that share a name each keep their own, a name no file name can hold (one in Chinese, say) leaves just the id, and a space that is renamed keeps the file it already had.
 
-The file is made the first time you write it. Neovim opens alone, as it does for a picked file, and **Files** (alt-e) shows the pair again.
+The notes open in a tab of their own, shown and called SCRATCH. Neovim has no name for a tab page, so the plugin draws the tabline while a scratch tab is there and puts the one it found back when none is left. The buffer and the tab carry a variable, `SCRATCH_VAR` (`tmr_nvim_scratch`), whose value is the file's path, and the buffer is written when you leave it, when insert mode ends, and a second after a change made outside it. No other option of the buffer, of the window or of Neovim is set.
 
-A Neovim you started yourself in a Herdr terminal can open the same file: `require("tmr-nvim").scratch_file()` returns its path, and raises a Lua error when that nvim is in no Herdr space. Add `~/.config/herdr-app/mods/tmr-nvim/nvim` to its `runtimepath` first.
+A Neovim you started yourself in a Herdr terminal can do the same, and open the notes in any way you like:
+
+```lua
+local hn = require("tmr-nvim")
+
+hn.scratch_file()                     -- the path; a Lua error when this nvim is in no Herdr space
+hn.scratch_open({ how = "tab" })      -- "tab" (the default), "buffer", "split", "vsplit", "float", or a function(path)
+hn.scratch_mark()                     -- a buffer and tab opened some other way
+
+hn.is_scratch(bufnr)                  -- whether a buffer (the current one by default) is a scratch
+hn.is_scratch_tab(tabnr)              -- whether a tab is
+hn.scratch_tab()                      -- the scratch tab and its path, or nil
+hn.scratch_buffer()                   -- a loaded scratch buffer and its path, or nil
+```
+
+Every way marks the buffer and the tab it opened in, so what is scratch is asked the same way however it was opened. Add `~/.config/herdr-app/mods/tmr-nvim/nvim` to that Neovim's `runtimepath` first.
 
 ## Send text to an agent
 

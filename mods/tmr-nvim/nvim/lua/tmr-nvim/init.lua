@@ -251,10 +251,33 @@ function M.agents(filter) return require("tmr-nvim.agents").all(filter) end
 
 function M.send(agent, text, opts) return require("tmr-nvim.agents").deliver(agent, text, opts) end
 
--- The space's scratch notes, for a Neovim the person started themselves in a
--- Herdr terminal: the file `tmr-nvim.scratch` (alt-m) opens. Raises a Lua
--- error when this nvim is in no Herdr space.
+-- The space's scratch notes: `scratch_file()` is the file `tmr-nvim.scratch`
+-- (alt-m) opens, and raises a Lua error when this nvim is in no Herdr space;
+-- `scratch_open(opts)` opens it (`opts.how`: "tab" (the default), "buffer",
+-- "split", "vsplit", "float" or a function) and marks the buffer and tab;
+-- `scratch_mark(opts)` marks a buffer and tab opened some other way;
+-- `is_scratch(bufnr)`, `is_scratch_tab(tabnr)`, `scratch_tab()` and
+-- `scratch_buffer()` answer what is scratch; `scratch_tabline()` is the
+-- tabline that calls a scratch tab SCRATCH. `SCRATCH_VAR` is the buffer and
+-- tab variable the marks are in, `SCRATCH_LABEL` the tab's name.
 function M.scratch_file() return require("tmr-nvim.scratch").file() end
+
+function M.scratch_open(opts) return require("tmr-nvim.scratch").open(opts) end
+
+function M.scratch_mark(opts) return require("tmr-nvim.scratch").mark(opts) end
+
+function M.scratch_tab() return require("tmr-nvim.scratch").tab() end
+
+function M.scratch_buffer() return require("tmr-nvim.scratch").buffer() end
+
+function M.is_scratch(bufnr) return require("tmr-nvim.scratch").is_buffer(bufnr) end
+
+function M.is_scratch_tab(tabnr) return require("tmr-nvim.scratch").is_tab(tabnr) end
+
+function M.scratch_tabline() return require("tmr-nvim.scratch").tabline() end
+
+M.SCRATCH_VAR = require("tmr-nvim.scratch").VAR
+M.SCRATCH_LABEL = require("tmr-nvim.scratch").LABEL
 
 -- For the person's own keymaps: the mod maps no key in nvim.
 --   vim.keymap.set("n", "<leader>e", function() require("tmr-nvim").toggle_tree() end)
