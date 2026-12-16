@@ -65,9 +65,9 @@ export async function toggleScratch(tab, path, cx) {
     if (!terminal) return;
     const address = terminal.labels?.["tmr-nvim.addr"] ?? listenAddress(tab);
     // A Vimscript expression: its arguments are strings, not a table.
-    const answered = await send(nvim.bin, address, `v:lua.require('tmr-nvim').scratch_toggle(${luaString(path)}, 'tab', v:true)`, { retryMs: 8000, cx, expect: true });
-    // Closed: the nvim tells the controller, which takes the name back.
-    if (String(answered.stdout ?? "").trim() === "opened") run("pane.rename", { pane: made.pane, name: SCRATCH_PANE });
+    // Once, and the answer is not read: changing tabs can lose it, and asking
+    // again would toggle twice. The nvim tells the controller what it did.
+    await send(nvim.bin, address, `v:lua.require('tmr-nvim').scratch_toggle(${luaString(path)}, 'tab', v:true)`, { once: true, cx });
   } catch (error) {
     // The nvim was closed while the notes were being opened: not an error.
     if (!terminalOf(tab)) return;
@@ -75,9 +75,16 @@ export async function toggleScratch(tab, path, cx) {
   }
 }
 
-// The name goes back when the notes are closed. The nvim asks the controller
-// (`scratch-gone`), which is the side that can name a pane. A name that is
-// not ours is the person's.
+// The pane of the tab's nvim is named for the notes: the nvim asks the
+// controller (`scratch-opened`), which is the side that can name a pane.
+export function nameScratch(tab) {
+  const terminal = terminalOf(tab);
+  const pane = terminal && panes().find((p) => p.terminal === terminal.address)?.pane;
+  if (pane) run("pane.rename", { pane, name: SCRATCH_PANE });
+}
+
+// The name goes back when the notes are closed (`scratch-gone`). A name that
+// is not ours is the person's.
 export function unnameScratch(tab) {
   const pane = panes().find((p) => p.tab === tab && p.terminal && p.name === SCRATCH_PANE)?.pane;
   if (pane) run("pane.rename", { pane, name: "" });

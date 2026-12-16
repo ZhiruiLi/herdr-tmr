@@ -50,7 +50,7 @@ import { nvim, place } from "./lib.js";
 import { open, requestPath } from "./nvim.js";
 import { appConfig, treeMode } from "./ops.js";
 import { find, pick } from "./pick.js";
-import { scratch, toggleScratch, unnameScratch } from "./scratch.js";
+import { nameScratch, scratch, toggleScratch, unnameScratch } from "./scratch.js";
 import { openCard, welcome } from "./card.js";
 import { compose } from "./compose.js";
 import { wanted } from "./sync-rule.js";
@@ -138,7 +138,8 @@ export class Sync {
         seen.set(tab, request.n);
         if (was === undefined || request.n <= was || focused()?.tab !== tab) return;
         if (request.verb === "toggle") await this.toggleTree(cx);
-        // The scratch notes are closed: the pane is not theirs any more.
+        // The scratch notes opened or closed: the pane is named for them, or not.
+        else if (request.verb === "scratch-opened") nameScratch(tab);
         else if (request.verb === "scratch-gone") unnameScratch(tab);
         else await this.reveal(cx);
       };

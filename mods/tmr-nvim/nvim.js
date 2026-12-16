@@ -179,20 +179,21 @@ function readable(text) {
 // is only waiting for input (a half-typed command, a prompt) is sent
 // <C-\><C-n> once and asked again. The client is `--headless`: one that finds
 // no server would otherwise draw a terminal's control codes into its output
-// instead of saying that it could not connect. `expect`: the expression
-// answers with a value, so an empty answer (a server that has only just
-// started takes the connection and says nothing yet) is not one.
-export async function send(nvim, address, expr, { retryMs = 0, cx, expect = false } = {}) {
+// instead of saying that it could not connect. `once`: one attempt, whatever
+// it answers: an expression with an effect of its own (one that toggles, or
+// changes tabs, which can lose the answer) must not be asked again.
+export async function send(nvim, address, expr, { retryMs = 0, cx, once = false } = {}) {
   const attempt = () => exec(nvim, ["--headless", "--server", address, "--remote-expr", expr], { timeout: RPC_MS })
     .catch((error) => ({ code: -1, stdout: "", stderr: String(error) }));
   const end = Date.now() + retryMs;
   let woken = false;
   for (;;) {
     const r = await attempt();
-    if (r.code === 0 && !(expect && !(r.stdout ?? "").trim())) return r;
-    const why = r.code === 0 ? "Neovim did not answer." : readable(r.stderr || r.stdout) || "Neovim did not answer.";
+    if (r.code === 0) return r;
+    const why = readable(r.stderr || r.stdout) || "Neovim did not answer.";
+    if (once) throw new Error(why);
     // A running nvim that does not answer may only be waiting for input.
-    if (retryMs === 0 && !woken && r.code !== 0) {
+    if (retryMs === 0 && !woken) {
       woken = true;
       await exec(nvim, ["--headless", "--server", address, "--remote-send", "<C-\\><C-n>"], { timeout: 3000 }).catch(() => null);
       continue;

@@ -246,7 +246,16 @@ function M.close()
   if not tab then return false, "the scratch notes are not open" end
   local current = vim.api.nvim_get_current_tabpage()
   vim.api.nvim_set_current_tabpage(tab)
-  local ok, err = pcall(vim.cmd, "tabclose")
+  -- The notes are the only tab: write them and leave nvim (`:tabclose` refuses
+  -- the last tab), which closes the pane they were opened in.
+  local last = #vim.api.nvim_list_tabpages() == 1
+  if last then
+    local buf = vim.api.nvim_win_get_buf(vim.api.nvim_tabpage_get_win(tab))
+    if vim.bo[buf].modified and vim.api.nvim_buf_get_name(buf) ~= "" then
+      pcall(vim.api.nvim_buf_call, buf, function() vim.cmd("silent! write") end)
+    end
+  end
+  local ok, err = pcall(vim.cmd, last and "quit" or "tabclose")
   if current ~= tab and vim.api.nvim_tabpage_is_valid(current) then
     vim.api.nvim_set_current_tabpage(current)
   end
@@ -257,6 +266,14 @@ end
 -- ---------------------------------------------------------------------------
 -- Opening
 -- ---------------------------------------------------------------------------
+
+-- The mod names the pane of the tab's nvim for the notes when they open, and
+-- takes the name back when they close (the TabClosed handler above). The
+-- answer of a request that changes tabs does not always reach the mod, so
+-- this is how it hears what happened.
+local function say_opened()
+  pcall(function() require("tmr-nvim.app").request("scratch-opened") end)
+end
 
 local function open_float(path)
   local buf = vim.fn.bufadd(path)
@@ -297,6 +314,7 @@ function M.open(opts)
     if tab then
       vim.api.nvim_set_current_tabpage(tab)
       show_tabline()
+      say_opened()
       return path
     end
     vim.cmd("tabedit " .. vim.fn.fnameescape(path))
@@ -320,6 +338,7 @@ function M.open(opts)
     error("tmr-nvim: unknown way to open the scratch notes: " .. tostring(how), 0)
   end
   M.mark({ path = path })
+  if how == "tab" then say_opened() end
   return path
 end
 
