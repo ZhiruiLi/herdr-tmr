@@ -95,7 +95,7 @@ Both installer scripts add a floating block that keeps a copy of `tmr-nvim` list
 - **toggle** opens or closes the Files panel and the tab's Neovim together. A parked Neovim keeps running, so its buffers come back with the next toggle.
 - **pick** opens a dialog listing the files the tab's agent worked on, from the log the agent keeps, then the Git changes no log names, then the paths on its screen. Each part is shown as soon as it is read: Git's changes first, then the agent's own files. Typing searches the files in scope. In a TMR workspace that is the files of each Git project under the tab's folder, with the TMR shell repository left out and SVN projects not read yet. In a Git repository it is that repository, and in a folder that is in no repository it is the folder's files. The dialog's header says which of the three it is. Enter or a click opens the file in Neovim at the line the agent touched; **alt-y** copies its path. See [Find a file](#find-a-file).
 - **find** opens the same dialog on every file of the workspace.
-- **scratch** opens the space's scratch notes in the tab's Neovim; see [Scratch notes](#scratch-notes).
+- **scratch** opens the space's scratch notes in the tab's Neovim, and closes them when they are open; see [Scratch notes](#scratch-notes).
 - **reveal** shows the Files panel and gives the tree the keyboard on the file Neovim has open.
 - **compose** opens a Neovim buffer of its own to write a message for the terminal you are in, as [Compose a message](#compose-a-message) describes.
 
@@ -128,9 +128,9 @@ In both, **alt-y** copies the selected file's path to the clipboard: relative to
 
 ## Scratch notes
 
-**alt-m**, bound to `tmr-nvim.scratch`, opens the space's scratch notes in the tab's Neovim: one Markdown file per space, kept in `~/.config/tmr-nvim/scratch/` and never in the space's folder, so that it does not land in a project. The file is named after the space and its id, for example `CozyMain-sp3d58f72f320d10dd1fdc80846829389c.md`. The id is what tells the files apart, so two spaces that share a name each keep their own, a name no file name can hold (one in Chinese, say) leaves just the id, and a space that is renamed keeps the file it already had.
+**alt-m**, bound to `tmr-nvim.scratch`, opens the space's scratch notes in the tab's Neovim, and closes them when they are open: one Markdown file per space, kept in `~/.config/tmr-nvim/scratch/` and never in the space's folder, so that it does not land in a project. The file is named after the space and its id, for example `CozyMain-sp3d58f72f320d10dd1fdc80846829389c.md`. The id is what tells the files apart, so two spaces that share a name each keep their own, a name no file name can hold (one in Chinese, say) leaves just the id, and a space that is renamed keeps the file it already had.
 
-The notes open in a tab of their own, shown and called SCRATCH, and the other tabs that show nothing (what a Neovim started for them has) are closed, so that they are the only tab; a tab with a file or unsaved changes stays. Neovim has no name for a tab page, so the plugin draws the tabline while a scratch tab is there and puts the one it found back when none is left. The buffer and the tab carry a variable, `SCRATCH_VAR` (`tmr_nvim_scratch`), whose value is the file's path, and the buffer is written when you leave it, when insert mode ends, and a second after a change made outside it. The pane of that Neovim is named **Neovim Scratch** while the notes are open (with one tab the tabline stays hidden, so the pane header is what says so), and the name goes back when the notes are closed. No other option of the buffer, of the window or of Neovim is set.
+The notes open in a tab of their own, shown and called SCRATCH, and the other tabs that show nothing (what a Neovim started for them has) are closed, so that they are the only tab; a tab with a file or unsaved changes stays. Pressing **alt-m** again closes the notes' tab, wherever it is, and gives the keyboard back to the tab that had it; with the notes the only tab, Neovim ends and its pane closes. Neovim has no name for a tab page, so the plugin draws the tabline while a scratch tab is there and puts the one it found back when none is left. The buffer and the tab carry a variable, `SCRATCH_VAR` (`tmr_nvim_scratch`), whose value is the file's path, and the buffer is written when you leave it, when insert mode ends, and a second after a change made outside it. The pane of that Neovim is named **Neovim Scratch** while the notes are open (with one tab the tabline stays hidden, so the pane header is what says so), and the name goes back when the notes are closed. No other option of the buffer, of the window or of Neovim is set.
 
 A Neovim you started yourself in a Herdr terminal can do the same, and open the notes in any way you like:
 
@@ -140,6 +140,7 @@ local hn = require("tmr-nvim")
 hn.scratch_file()                     -- the path; a Lua error when this nvim is in no Herdr space
 hn.scratch_open({ how = "tab" })      -- "tab" (the default), "buffer", "split", "vsplit", "float", or a function(path)
 hn.scratch_open({ how = "tab", single = true })  -- and close the other tabs that show nothing
+hn.scratch_toggle({ how = "tab" })     -- open when they are closed, close when they are open
 hn.scratch_mark()                     -- a buffer and tab opened some other way
 
 hn.is_scratch(bufnr)                  -- whether a buffer (the current one by default) is a scratch

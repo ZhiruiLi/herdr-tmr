@@ -262,11 +262,23 @@ function M.send(agent, text, opts) return require("tmr-nvim.agents").deliver(age
 -- tab variable the marks are in, `SCRATCH_LABEL` the tab's name.
 function M.scratch_file() return require("tmr-nvim.scratch").file() end
 
--- `scratch_open(path, how, single)` is the form for the Vimscript expressions
--- the mod sends over `--remote-expr`, where a table cannot be written.
+-- `scratch_open(opts)` opens the notes the way `opts.how` says; see
+-- `tmr-nvim.scratch`. The string form is as for `scratch_toggle` below.
 function M.scratch_open(opts, how, single)
   if type(opts) == "string" then opts = { path = opts, how = how, single = single } end
   return require("tmr-nvim.scratch").open(opts)
+end
+
+-- `scratch_toggle(path, how, single)`: the notes are closed when they are
+-- open and opened when they are not, and "opened", "closed" or "kept" (a tab
+-- that would not close) is answered. The string form is for the Vimscript
+-- expressions the mod sends over `--remote-expr`, where a table cannot be
+-- written.
+function M.scratch_toggle(opts, how, single)
+  if type(opts) == "string" then opts = { path = opts, how = how, single = single } end
+  local scratch = require("tmr-nvim.scratch")
+  if not scratch.tab() then scratch.open(opts); return "opened" end
+  return scratch.close() and "closed" or "kept"
 end
 
 function M.scratch_mark(opts) return require("tmr-nvim.scratch").mark(opts) end

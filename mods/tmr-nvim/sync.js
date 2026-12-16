@@ -50,7 +50,7 @@ import { nvim, place } from "./lib.js";
 import { open, requestPath } from "./nvim.js";
 import { appConfig, treeMode } from "./ops.js";
 import { find, pick } from "./pick.js";
-import { openScratch, scratch, unnameScratch } from "./scratch.js";
+import { scratch, toggleScratch, unnameScratch } from "./scratch.js";
 import { openCard, welcome } from "./card.js";
 import { compose } from "./compose.js";
 import { wanted } from "./sync-rule.js";
@@ -93,18 +93,18 @@ export class Sync {
         // window's), never for one the person has left meanwhile. A swap
         // names its tab and may be for any (`open --tab` of an image).
         const [verb, tab] = command.split(":");
-        if (tab && verb !== "swap" && verb !== "open" && verb !== "scratch-open" && focused()?.tab !== tab) continue;
+        if (tab && verb !== "swap" && verb !== "open" && verb !== "scratch-toggle" && focused()?.tab !== tab) continue;
         if (verb === "pick") pick(place());
         // Any file of the workspace, without the agent's output.
         else if (verb === "find") find(place());
         // The space's scratch notes, in the tab's nvim.
         else if (verb === "scratch") scratch(place());
-        // `scratch-open:<tab>:<path>`: the notes in a tab of their own, called SCRATCH.
-        // The tab's nvim opens alone, as for a picked file: the Files panel is
-        // left as it is.
-        else if (verb === "scratch-open") {
+        // `scratch-toggle:<tab>:<path>`: the notes in a tab of their own, called
+        // SCRATCH, opened or closed. The tab's nvim opens alone, as for a picked
+        // file: the Files panel is left as it is.
+        else if (verb === "scratch-toggle") {
           this.tabState(tab).solo = true;
-          await openScratch(tab, decodeURIComponent(command.split(":").slice(2).join(":")), cx);
+          await toggleScratch(tab, decodeURIComponent(command.split(":").slice(2).join(":")), cx);
         }
         // A message for an agent, written in a Neovim buffer of its own.
         else if (verb === "compose") await compose(place(), cx);

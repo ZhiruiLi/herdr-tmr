@@ -238,6 +238,22 @@ function restore_tabline()
   tabline_before = nil
 end
 
+-- Closes the notes' tab when one is open, wherever it is. True when it is
+-- closed; false and an error when it is not open, or when that tab holds
+-- unsaved changes in another window and would not close.
+function M.close()
+  local tab = M.tab()
+  if not tab then return false, "the scratch notes are not open" end
+  local current = vim.api.nvim_get_current_tabpage()
+  vim.api.nvim_set_current_tabpage(tab)
+  local ok, err = pcall(vim.cmd, "tabclose")
+  if current ~= tab and vim.api.nvim_tabpage_is_valid(current) then
+    vim.api.nvim_set_current_tabpage(current)
+  end
+  if not ok then return false, tostring(err) end
+  return true
+end
+
 -- ---------------------------------------------------------------------------
 -- Opening
 -- ---------------------------------------------------------------------------

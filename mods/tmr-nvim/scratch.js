@@ -37,8 +37,8 @@ export async function scratchFile(id, all = spaces()) {
 // tab the tabline stays hidden, so the pane header is what says so.
 export const SCRATCH_PANE = "Neovim Scratch";
 
-// The key (alt-m): the space's scratch notes are opened by the controller
-// (`openScratch`), in a tab of the tab's nvim, called SCRATCH.
+// The key (alt-m): the space's scratch notes are opened or closed by the
+// controller (`toggleScratch`), in a tab of the tab's nvim, called SCRATCH.
 export async function scratch(at) {
   if (!at?.tab || !at.space) return notify({ title: "tmr-nvim", body: "Open a tab first.", level: "warning" });
   if (!spaces().some((s) => s.id === at.space)) {
@@ -46,14 +46,14 @@ export async function scratch(at) {
   }
   await makeDir(scratchDir());
   const file = await scratchFile(at.space);
-  run(`tmr-nvim.scratch-open:${at.tab}:${encodeURIComponent(file)}`);
+  run(`tmr-nvim.scratch-toggle:${at.tab}:${encodeURIComponent(file)}`);
 }
 
-// The controller's part of `tmr-nvim.scratch-open:<tab>:<path>`: the tab's
-// nvim, started when the tab has none, opens the notes in a tab of its own
-// (the Lua side marks the buffer and the tab, and calls the tab SCRATCH), and
-// its pane takes the keyboard.
-export async function openScratch(tab, path, cx) {
+// The controller's part of `tmr-nvim.scratch-toggle:<tab>:<path>` (alt-m): the
+// tab's nvim, started when the tab has none, closes the notes' tab when it has
+// one and opens it when it has not (the Lua side marks the buffer and the tab,
+// and calls the tab SCRATCH), and its pane takes the keyboard.
+export async function toggleScratch(tab, path, cx) {
   if (!tab || !path) return;
   const nvim = await usableNvim(await settings());
   if (nvim.missing) return openCard({ kind: "nvim", ...nvim.missing });
@@ -65,8 +65,9 @@ export async function openScratch(tab, path, cx) {
     if (!terminal) return;
     const address = terminal.labels?.["tmr-nvim.addr"] ?? listenAddress(tab);
     // A Vimscript expression: its arguments are strings, not a table.
-    await send(nvim.bin, address, `v:lua.require('tmr-nvim').scratch_open(${luaString(path)}, 'tab', v:true)`, { retryMs: 8000, cx, expect: true });
-    run("pane.rename", { pane: made.pane, name: SCRATCH_PANE });
+    const answered = await send(nvim.bin, address, `v:lua.require('tmr-nvim').scratch_toggle(${luaString(path)}, 'tab', v:true)`, { retryMs: 8000, cx, expect: true });
+    // Closed: the nvim tells the controller, which takes the name back.
+    if (String(answered.stdout ?? "").trim() === "opened") run("pane.rename", { pane: made.pane, name: SCRATCH_PANE });
   } catch (error) {
     // The nvim was closed while the notes were being opened: not an error.
     if (!terminalOf(tab)) return;
