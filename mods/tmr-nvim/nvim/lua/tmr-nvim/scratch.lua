@@ -221,7 +221,13 @@ local function show_tabline()
   vim.o.tabline = tabline_ours
   vim.api.nvim_create_autocmd("TabClosed", {
     group = vim.api.nvim_create_augroup("tmr_nvim_scratch_tabline", { clear = true }),
-    callback = function() vim.schedule(restore_tabline) end,
+    callback = function()
+      vim.schedule(function()
+        restore_tabline()
+        -- The mod named the pane for the notes; it takes the name back.
+        if not M.tab() then pcall(function() require("tmr-nvim.app").request("scratch-gone") end) end
+      end)
+    end,
   })
 end
 

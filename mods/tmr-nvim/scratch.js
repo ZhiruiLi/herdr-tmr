@@ -4,7 +4,7 @@
 // per space, named after the space and its id.
 
 import * as fs from "fs/promises";
-import { home, notify, run, spaces } from "herdr";
+import { home, notify, panes, run, spaces } from "herdr";
 import { openCard } from "./card.js";
 import { makeDir } from "./host.js";
 import { listenAddress, luaString, open, send, settings, terminalOf, usableNvim } from "./nvim.js";
@@ -32,6 +32,10 @@ export async function scratchFile(id, all = spaces()) {
   const found = (await fs.readdir(dir).catch(() => [])).find((name) => pattern.test(name));
   return found ? `${dir}/${found}` : `${dir}/${fileName(id, all)}`;
 }
+
+// What the pane of the tab's nvim is called while it shows the notes: with one
+// tab the tabline stays hidden, so the pane header is what says so.
+export const SCRATCH_PANE = "Neovim Scratch";
 
 // The key (alt-m): the space's scratch notes are opened by the controller
 // (`openScratch`), in a tab of the tab's nvim, called SCRATCH.
@@ -62,9 +66,18 @@ export async function openScratch(tab, path, cx) {
     const address = terminal.labels?.["tmr-nvim.addr"] ?? listenAddress(tab);
     // A Vimscript expression: its arguments are strings, not a table.
     await send(nvim.bin, address, `v:lua.require('tmr-nvim').scratch_open(${luaString(path)}, 'tab', v:true)`, { retryMs: 8000, cx, expect: true });
+    run("pane.rename", { pane: made.pane, name: SCRATCH_PANE });
   } catch (error) {
     // The nvim was closed while the notes were being opened: not an error.
     if (!terminalOf(tab)) return;
     notify({ title: "tmr-nvim", body: String(error?.message ?? error), level: "error" });
   }
+}
+
+// The name goes back when the notes are closed. The nvim asks the controller
+// (`scratch-gone`), which is the side that can name a pane. A name that is
+// not ours is the person's.
+export function unnameScratch(tab) {
+  const pane = panes().find((p) => p.tab === tab && p.terminal && p.name === SCRATCH_PANE)?.pane;
+  if (pane) run("pane.rename", { pane, name: "" });
 }
