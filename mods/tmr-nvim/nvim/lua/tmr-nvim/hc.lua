@@ -27,17 +27,24 @@ local function failure(name, r)
   return name .. " failed: " .. (r.stderr ~= "" and vim.trim(r.stderr) or ("exit " .. r.code))
 end
 
--- The replies to `calls` ({method, params} each) on one line-mode `hc connect`,
--- by position, or nil and an error.
-function M.call(calls, exec)
-  exec = exec or exec_mod.default_exec
+local function str(v) return type(v) == "string" and v ~= "" and v or nil end
+-- A JSON object, or {} for anything else (null decodes to vim.NIL).
+local function obj(v) return type(v) == "table" and v or {} end
+
+-- One line-mode `hc connect` input for `calls` ({method, params} each).
+function M.request(calls)
   local lines = { vim.json.encode({ jsonrpc = "2.0", id = 0, method = "hello", params = vim.empty_dict() }) }
   for i, c in ipairs(calls) do
     table.insert(lines, vim.json.encode({ jsonrpc = "2.0", id = i, method = c[1], params = c[2] or vim.empty_dict() }))
   end
-  local r = exec({ M.bin(), "connect" }, { stdin = table.concat(lines, "\n") .. "\n" })
+  return table.concat(lines, "\n") .. "\n"
+end
+
+-- The replies to `calls` on one line-mode `hc connect`, by position, or nil
+-- and an error.
+function M.replies(stdout, calls, code, stderr)
   local by_id = {}
-  for line in (r.stdout or ""):gmatch("[^\n]+") do
+  for line in (stdout or ""):gmatch("[^\n]+") do
     local ok, msg = pcall(vim.json.decode, line)
     if ok and type(msg) == "table" and msg.id ~= nil then by_id[msg.id] = msg end
   end
@@ -45,7 +52,8 @@ function M.call(calls, exec)
   for i, c in ipairs(calls) do
     local msg = by_id[i]
     if not msg then
-      return nil, r.code ~= 0 and failure("hc connect", r) or ("hc connect: no reply to " .. c[1])
+      return nil, code ~= 0 and failure("hc connect", { stderr = stderr or "", code = code })
+        or ("hc connect: no reply to " .. c[1])
     end
     if msg.error then
       local e = msg.error
@@ -57,9 +65,66 @@ function M.call(calls, exec)
   return out
 end
 
-local function str(v) return type(v) == "string" and v ~= "" and v or nil end
--- A JSON object, or {} for anything else (null decodes to vim.NIL).
-local function obj(v) return type(v) == "table" and v or {} end
+-- The replies to `calls` from one `hc connect` run to its end.
+function M.call(calls, exec)
+  exec = exec or exec_mod.default_exec
+  local r = exec({ M.bin(), "connect" }, { stdin = M.request(calls) })
+  return M.replies(r.stdout, calls, r.code, r.stderr)
+end
+
+-- Every agent this nvim could send to, in the core's order: the live
+-- terminals that report a status, without this nvim's own terminal. Each is
+-- { address, kind, status, cwd, title, where, same_tab, same_space };
+-- `same_tab` and `same_space` say whether it is in this nvim's tab or space,
+-- and are both false for a nvim that is in neither. Which one to send to is
+-- not decided here.
+function M.all_agents(exec)
+  local me = str(vim.env.HC_TERMINAL_ID)
+  local calls = { { "terminal.list", vim.empty_dict() } }
+  if me then table.insert(calls, 1, { "terminal.get", { terminal = me } }) end
+  local res, err = M.call(calls, exec)
+  if not res then return nil, err end
+  local own = me and obj(obj(res[1]).labels) or {}
+  local own_space, own_tab = str(own["herdr.space"]), str(own["herdr.tab"])
+  local out = {}
+  for _, t in ipairs(obj(obj(res[#res]).terminals)) do
+    t = obj(t)
+    local l = obj(t.labels)
+    local status = type(t.status) == "table" and t.status or nil
+    local address = str(t.address)
+    local tab, space = str(l["herdr.tab"]), str(l["herdr.space"])
+    if t.state == "live" and status and address and address ~= me then
+      table.insert(out, {
+        address = address,
+        kind = str(status.app) or "agent",
+        status = str(status.state) or "unknown",
+        cwd = str(obj(t.foreground).cwd) or str(t.cwd) or "",
+        title = str(t.title) or str(status.app) or "agent",
+        where = str(l["where"]) or "",
+        same_tab = tab ~= nil and tab == own_tab,
+        same_space = space ~= nil and space == own_space,
+      })
+    end
+  end
+  return out
+end
+
+-- `terminal.send` (paste, then Enter) with the text on stdin, so that a long
+-- note does not meet the command line's limit. The core waits for an
+-- unfinished draft before it types, so this returns at once: true when the
+-- call started, or false and an error; `on_done(ok, err)` answers when the
+-- core has.
+function M.send_async(terminal, text, on_done)
+  local calls = { { "terminal.send", { terminal = terminal, text = text } } }
+  local ok, proc = pcall(vim.system, { M.bin(), "connect" }, { text = true, stdin = M.request(calls) }, function(r)
+    vim.schedule(function()
+      local res, err = M.replies(r.stdout, calls, r.code, r.stderr)
+      if res then on_done(true, nil) else on_done(false, err) end
+    end)
+  end)
+  if not ok then return false, "cannot run " .. M.bin() .. ": " .. tostring(proc) end
+  return true
+end
 
 -- This space's agents: live, reporting a status, in a tab of this space,
 -- never this nvim's own terminal. `same_tab` marks this tab's, for the

@@ -4,8 +4,57 @@
 --   { pane_id, same_tab, kind, status, cwd, title }
 -- and sends with `send(pane_id, text, submit, exec)`.
 local exec_mod = require("tmr-nvim.exec")
+local hc = require("tmr-nvim.hc")
 
 local M = {}
+
+-- The basic pieces, for a keymap or a command of the person's own (the main
+-- module passes them on as `agents()` and `send()`). Which agent, and which
+-- text, is the caller's decision: nothing here picks one.
+
+-- Every agent this nvim could send to that passes `filter`, in herdr's order,
+-- or nil and an error. Each is
+-- { address, kind, status, cwd, title, where, same_tab, same_space }.
+-- `filter`: nil for every agent; a table of fields that must all match, such
+-- as { same_tab = true } or { same_space = true, kind = "codex" }; or a
+-- function that answers true for the agents to keep. Asking for the tab's
+-- agents and, when there are none, asking again for all of them is a caller's
+-- choice, not one made here.
+function M.all(filter, exec)
+  local list, err = hc.all_agents(exec)
+  if not list then return nil, err end
+  if filter == nil then return list end
+  local keep = type(filter) == "function" and filter
+    or function(agent)
+      for field, value in pairs(filter) do
+        if agent[field] ~= value then return false end
+      end
+      return true
+    end
+  return vim.tbl_filter(keep, list)
+end
+
+-- Sends `text` to `agent` (one from `all`, or its address). `opts.submit`
+-- types it and presses Enter; without it the text is only pasted at the
+-- agent's prompt. It returns true when the delivery has started, or false and
+-- an error; `opts.on_done(ok, err)` answers when it has finished (a paste
+-- has already finished when this returns, after about a second of reading the
+-- agent's screen). Without `on_done` a failure is reported with vim.notify.
+function M.deliver(agent, text, opts)
+  opts = opts or {}
+  local address = type(agent) == "table" and (agent.address or agent.pane_id) or agent
+  if type(address) ~= "string" or address == "" then return false, "no agent to send to" end
+  text = tostring(text or ""):gsub("\r\n", "\n")
+  if text:match("^%s*$") then return false, "nothing to send" end
+  local done = function(ok, err)
+    if opts.on_done then return opts.on_done(ok, err) end
+    if not ok then vim.notify("tmr-nvim: " .. tostring(err), vim.log.levels.ERROR) end
+  end
+  if opts.submit then return hc.send_async(address, text, done) end
+  local ok, err = hc.paste(address, text)
+  done(ok, err)
+  return ok, err
+end
 
 local backends = { tui = require("tmr-nvim.tui"), app = require("tmr-nvim.hc") }
 

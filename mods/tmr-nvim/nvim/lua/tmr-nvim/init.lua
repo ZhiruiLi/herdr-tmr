@@ -239,6 +239,18 @@ function M.statusline()
   return n == 0 and "" or ("● " .. n)
 end
 
+-- The basic pieces for sending text to an agent, for a keymap or a command of
+-- the person's own: `agents(filter)` lists the agents this nvim could send to
+-- (nil and an error when herdr cannot be reached), and `send(agent, text,
+-- opts)` sends `text` to one of them (opts.submit: type it and press Enter;
+-- default: paste only; opts.on_done(ok, err): called when the delivery has
+-- finished). Which agent and which text are the caller's decisions.
+-- `filter`: nil for every agent; a table of fields that must all match, such
+-- as { same_tab = true } or { same_space = true }; or a function.
+function M.agents(filter) return require("tmr-nvim.agents").all(filter) end
+
+function M.send(agent, text, opts) return require("tmr-nvim.agents").deliver(agent, text, opts) end
+
 -- The space's scratch notes, for a Neovim the person started themselves in a
 -- Herdr terminal: the file `tmr-nvim.scratch` (alt-m) opens. Raises a Lua
 -- error when this nvim is in no Herdr space.

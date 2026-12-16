@@ -134,6 +134,30 @@ The file is made the first time you write it. Neovim opens alone, as it does for
 
 A Neovim you started yourself in a Herdr terminal can open the same file: `require("tmr-nvim").scratch_file()` returns its path, and raises a Lua error when that nvim is in no Herdr space. Add `~/.config/herdr-app/mods/tmr-nvim/nvim` to its `runtimepath` first.
 
+## Send text to an agent
+
+The Lua side offers the two pieces a keymap needs and decides nothing else: the agents this nvim could send to, and sending text to one of them.
+
+```lua
+local hn = require("tmr-nvim")
+
+-- The agents, in herdr's order; nil and an error when herdr cannot be reached.
+-- Each: { address, kind, status, cwd, title, where, same_tab, same_space }.
+local list, err = hn.agents()                    -- every agent
+local inTab = hn.agents({ same_tab = true })      -- only this nvim's tab
+local inSpace = hn.agents({ same_space = true })  -- only this nvim's space
+local working = hn.agents(function(a) return a.status == "working" end)
+
+-- `text` to one agent (a record from agents(), or its address). opts.submit
+-- types it and presses Enter; without it the text is only pasted at the
+-- agent's prompt. Returns true when the delivery started, or false and an
+-- error; opts.on_done(ok, err) is called when it has finished. Without
+-- on_done a failure is reported with vim.notify.
+hn.send(list[1], text, { submit = true, on_done = function(ok, err) end })
+```
+
+Which agent and which text are yours: ask for the tab's agents and fall back to all of them when there are none, take the first, or show a picker. A nvim that is in no Herdr terminal gets every agent, with `same_tab` and `same_space` false.
+
 ## The Files panel
 
 `Install-Files.ps1` puts `tmr-nvim`'s file tree in the layout's Files slot and points the pane header at `tmr-nvim-header`, which is the layout's own header plus a **Preview** / **Source** button on the tab's Neovim pane.
