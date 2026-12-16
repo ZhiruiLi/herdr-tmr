@@ -15,11 +15,11 @@ export async function changesIn(dir) {
   return (await watchFolder(dir)).map(canonical);
 }
 
-// Where a key was pressed: the space, tab, terminal and pane. Capture it
-// before any await: the person may switch tabs meanwhile.
+// Where a key was pressed: the space, tab, terminal, pane and folder. Capture
+// it before any await: the person may switch tabs meanwhile.
 export function place(f = focused()) {
   if (!f?.space || !f?.tab) return null;
-  return { space: f.space, tab: f.tab, terminal: f.terminal ?? null, pane: f.pane ?? null };
+  return { space: f.space, tab: f.tab, terminal: f.terminal ?? null, pane: f.pane ?? null, cwd: f.cwd ?? null };
 }
 
 export function context() {

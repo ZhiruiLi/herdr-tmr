@@ -29,7 +29,7 @@ import { agents, exec, focused, hc, home, panes, readTextFile, spaces, terminalR
 import * as fs from "fs/promises";
 import { script } from "./host.js";
 import { canonical, basename, child, dirname, inside, join, key, same, statePath, windows } from "./path.js";
-import { manifestPaths, readProjects, reposInDirectory } from "./tmr.js";
+import { findManifest, reposInDirectory } from "./tmr.js";
 
 const NOTHING_TO_PICK = "nothing yet: no session log, no git changes, no paths on the agent's screen";
 const NO_AGENT = "No agent in this space";
@@ -1360,27 +1360,30 @@ export async function repoFiles(scope) {
 //           it lists them; the TMR shell repository is not one of them);
 //   git   – the Git repository it is in, when no tmr.yml describes it;
 //   files – a plain folder, when it is in no repository at all.
-// `reads` are the answers to `manifests` (the tmr.yml files that may
-// describe it, nearest first) and `top` the repository `dir` is in.
-function scopeOf(dir, manifests, reads, top) {
+// `manifest` is the nearest tmr.yml above `dir` (its path and projects) or
+// null, and `top` the repository `dir` is in.
+function scopeFrom(dir, manifest, top) {
   const root = canonical(dir ?? "");
-  const index = reads.findIndex((read) => read?.ok && isString(read.text) && read.text.length > 0);
-  if (index >= 0) {
-    let repos = null;
-    try {
-      repos = readProjects(dirname(manifests[index]), reads[index].text);
-    } catch {
-      repos = null;
-    }
+  if (manifest) {
     // SVN projects are left out for now: only Git checkouts are read.
-    const scoped = reposInDirectory(repos ?? [], root).filter((repo) => repo.kind === "git");
-    if (scoped.length) return { mode: "tmr", root, manifest: manifests[index], repos: scoped };
+    const scoped = reposInDirectory(manifest.repos, root).filter((repo) => repo.kind === "git");
+    if (scoped.length) return { mode: "tmr", root, manifest: manifest.path, repos: scoped };
   }
   if (top) {
     const name = basename(top);
     return { mode: "git", root: top, manifest: null, repos: [{ root: top, label: name, kind: "git", name, expectedBranch: null }] };
   }
   return { mode: "files", root, manifest: null, repos: [] };
+}
+
+// The workspace `cwd` is in, found without an agent and without a script:
+// the manifest is read with the mod's own file system, and git is asked only
+// for a folder no project of the manifest is under. A manifest that does not
+// parse leaves the folder to git, as before.
+export async function scopeAt(cwd) {
+  const manifest = await findManifest(cwd, readTextFile).catch(() => null);
+  const tmr = scopeFrom(cwd, manifest, null);
+  return tmr.mode === "tmr" ? tmr : scopeFrom(cwd, null, await gitToplevel(cwd));
 }
 
 // ---------------------------------------------------------------------------
@@ -1872,13 +1875,15 @@ function listed(rowsOut, maxFiles) {
   return shown.slice(0, maxFiles).concat(rowsOut.filter((row) => row.kind === "repo"));
 }
 
-function answer(rowsOut, { repo = null, scope = null, guessed = false, note = null, maxFiles = DEFAULT_MAX_FILES, empty = null } = {}) {
+function answer(rowsOut, { repo = null, scope = null, cwd = null, guessed = false, note = null, maxFiles = DEFAULT_MAX_FILES, empty = null } = {}) {
   const shown = rowsOut.filter((row) => row.kind !== "repo");
   return {
     rows: listed(rowsOut, maxFiles),
     // The workspace's root: what a row's path is shown relative to.
     repo: scope?.root ?? repo,
     scope,
+    // The agent's folder: what a copied path is relative to.
+    cwd,
     guessed: Boolean(guessed),
     empty: shown.length ? null : (empty ?? note ?? NOTHING_TO_PICK),
     note: note ?? null,
@@ -1940,66 +1945,71 @@ export async function gather(ctx = {}) {
 
   const cwd = canonical(facts.cwd ?? ctx.cwd ?? "");
   const agentSpace = known.find((agent) => agent.address === address)?.space ?? null;
+  // The workspace is found from the manifest alone, read with the mod's own
+  // file system: no script call and no git process waits for it, so the
+  // repositories' status begins at once.
+  const [scope, folder] = await Promise.all([scopeAt(cwd), nvimFolder(ctx.tab)]);
+  const base = { scope, cwd, maxFiles };
+
   // Only the agents whose log is found by process or by core state need them.
   const apps = [];
   eachAgent(facts, (agent) => apps.push(lower(agent.app)));
   const ops = [{ kind: "env" }];
   if (apps.includes("pi")) ops.push({ kind: "coreState" });
   if (apps.includes("claude") || apps.includes("claude-code") || apps.includes("codex")) ops.push({ kind: "procs" });
-
-  const nvim = nvimFolder(ctx.tab);
-  const toplevel = gitToplevel(cwd);
-  // The tmr.yml files that may describe this folder, read with the same batch.
-  const manifests = manifestPaths(cwd);
-  const manifestFrom = ops.length;
-  ops.push(...manifests.map((path) => ({ kind: "read", path })));
-  const [answers, top, folder] = await Promise.all([
-    io(ops),
-    toplevel,
-    nvim,
-  ]);
-  const answerOf = (kind) => {
-    const index = ops.findIndex((op) => op.kind === kind);
-    return index < 0 ? null : (answers[index] ?? null);
-  };
-  const env = answerOf("env") ?? {};
-  const state = answerOf("coreState");
-  const procs = answerOf("procs");
-
-  const root = (name, fallback) => canonical(env[name] ? env[name] : child(homeDir(), fallback));
-  const agentEnv = {
-    pi: root("PI_CODING_AGENT_DIR", ".pi/agent"),
-    claude: root("CLAUDE_CONFIG_DIR", ".claude"),
-    codex: root("CODEX_HOME", ".codex"),
-    gemini: canonical(child(homeDir(), ".gemini")),
-    table: processTableOf(procs),
-  };
-  const resumeOf = (terminalAddress, pid) => {
-    const terminal = list.find((entry) => entry.address === terminalAddress);
-    if (Array.isArray(terminal?.resume_argv) && terminal.resume_argv.every(isString)) return { argv: terminal.resume_argv };
-    const argv = state ? resumeArgv(state, terminalAddress, pid) : null;
-    return argv ? { argv } : null;
-  };
-  eachAgent(facts, (agent) => {
-    agent.reported = agent.pid === null ? null : resumeOf(agent.address, agent.pid);
+  // The agent's log is the slower half: it is read while git answers, and its
+  // rows are sent when they are there.
+  const mined = io(ops).then((answers) => {
+    const answerOf = (kind) => {
+      const index = ops.findIndex((op) => op.kind === kind);
+      return index < 0 ? null : (answers[index] ?? null);
+    };
+    const env = answerOf("env") ?? {};
+    const state = answerOf("coreState");
+    const procs = answerOf("procs");
+    const root = (name, fallback) => canonical(env[name] ? env[name] : child(homeDir(), fallback));
+    const resumeOf = (terminalAddress, pid) => {
+      const terminal = list.find((entry) => entry.address === terminalAddress);
+      if (Array.isArray(terminal?.resume_argv) && terminal.resume_argv.every(isString)) return { argv: terminal.resume_argv };
+      const argv = state ? resumeArgv(state, terminalAddress, pid) : null;
+      return argv ? { argv } : null;
+    };
+    eachAgent(facts, (agent) => {
+      agent.reported = agent.pid === null ? null : resumeOf(agent.address, agent.pid);
+    });
+    return mine(facts, {
+      pi: root("PI_CODING_AGENT_DIR", ".pi/agent"),
+      claude: root("CLAUDE_CONFIG_DIR", ".claude"),
+      codex: root("CODEX_HOME", ".codex"),
+      gemini: canonical(child(homeDir(), ".gemini")),
+      table: processTableOf(procs),
+    });
   });
 
-  const scope = scopeOf(cwd, manifests, answers.slice(manifestFrom), top);
-  // The repositories' file lists are only for the rows a caller lists; a
-  // caller that searches them itself (the mod's picker does) does not need
-  // them here.
   const git = scope.repos.length
     ? gitFacts(scope.repos, { files: ctx.repoRows !== false })
     : ctx.repoRows !== false ? folderFacts(scope) : null;
-  const mined = await mine(facts, agentEnv);
-  const screen = mined.hasLog ? [] : tokensIn(await screenText(address));
   const tab = tabFolder(ctx, agentSpace);
   const bases = (agentCwd) => [folder, agentCwd ?? cwd, scope.root, tab];
   const cache = StatCache();
+  const build = (gitFactsNow, own) => rows({
+    touches: own.touches, hasLog: own.hasLog, screen: own.screen, git: gitFactsNow, exists: cache.exists, mtime: cache.mtime,
+  });
+  const nothing = { touches: [], hasLog: false, screen: [] };
 
-  const touchPaths = await resolveAll(mined.touches, bases, cache);
+  // What git says comes first: it is the quickest answer there is, so it is
+  // sent the moment it is in. What changed is checked on disk while the
+  // agent's log is read: a path that is gone by then (a staged deletion) drops
+  // out of the next answer, and the rows sort by when they last changed.
+  const factsNow = await git;
+  ctx.send?.({ ...answer(build(factsNow, nothing), { ...base, partial: true }), partial: true });
+  const checked = factsNow ? cache.ask(factsNow.changed) : null;
+
+  const minedNow = await mined;
+  const screen = minedNow.hasLog ? [] : tokensIn(await screenText(address));
+  const touchPaths = await resolveAll(minedNow.touches, bases, cache);
   const touches = [];
-  mined.touches.forEach((touch, i) => {
+  minedNow.touches.forEach((touch, i) => {
     if (touchPaths[i]) touches.push({ ...touch, path: touchPaths[i] });
   });
   const screenPaths = await resolveAll(screen, bases, cache);
@@ -2007,27 +2017,22 @@ export async function gather(ctx = {}) {
   screen.forEach((token, i) => {
     if (screenPaths[i]) mentions.push({ path: screenPaths[i], line: token.line });
   });
+  const own = { touches, hasLog: minedNow.hasLog, screen: mentions };
+  const guessed = Boolean(minedNow.note && minedNow.hasLog);
+  if (checked) await checked;
+  let all = build(factsNow, own);
+  ctx.send?.({ ...answer(all, { ...base, guessed, note: minedNow.note, partial: true }), partial: true });
 
-  const build = (gitFactsNow) => rows({ touches, hasLog: mined.hasLog, screen: mentions, git: gitFactsNow, exists: cache.exists, mtime: cache.mtime });
-
-  // The agent's own files are ready before git answers: say so, then wait.
-  ctx.send?.({ ...answer(build(null), { scope, guessed: Boolean(mined.note && mined.hasLog), note: mined.note, maxFiles }), partial: true });
-
-  const factsNow = await git;
-  let all = null;
   if (factsNow) {
-    await cache.ask(factsNow.changed);
-    all = build(factsNow);
     // An edit git shows no change for may have been committed since: only
     // then is the log of what was committed worth reading.
-    const since = mined.touches.map((touch) => touch.at).filter((at) => at !== null && at !== undefined);
+    const since = touches.map((touch) => touch.at).filter((at) => at !== null && at !== undefined);
     const undone = all.filter((row) => row.kind === "undone").map((row) => row.path);
     if (since.length && undone.length) {
       factsNow.committed = await committedSince(scope.repos, Math.min(...since), undone);
-      all = build(factsNow);
+      all = build(factsNow, own);
     }
   }
-  if (!all) all = build(factsNow);
   if (factsNow && scope.repos.length) {
     // Changed rows open at their first changed line.
     const changed = all.filter((row) => row.kind !== "repo").slice(0, maxFiles)
@@ -2036,5 +2041,5 @@ export async function gather(ctx = {}) {
     const lines = await firstChangedLines(scope.repos, changed);
     for (const row of all) if (row.line === null) row.line = lines.get(key(row.path)) ?? null;
   }
-  return answer(all, { scope, guessed: Boolean(mined.note && mined.hasLog), note: mined.note, maxFiles });
+  return answer(all, { ...base, guessed, note: minedNow.note });
 }

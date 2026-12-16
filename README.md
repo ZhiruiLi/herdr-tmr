@@ -86,12 +86,14 @@ Both installer scripts add a floating block that keeps a copy of `tmr-nvim` list
 ```json
 "alt-e": "tmr-nvim.toggle",
 "alt-o": "tmr-nvim.pick",
+"alt-p": "tmr-nvim.find",
 "alt-i": "tmr-nvim.compose",
 "alt-shift-e": "tmr-nvim.reveal"
 ```
 
 - **toggle** opens or closes the Files panel and the tab's Neovim together. A parked Neovim keeps running, so its buffers come back with the next toggle.
-- **pick** opens a dialog listing the files the tab's agent worked on, from the log the agent keeps, then the Git changes no log names, then the paths on its screen. Typing searches the files in scope. In a TMR workspace that is the files of each Git project under the tab's folder, with the TMR shell repository left out and SVN projects not read yet. In a Git repository it is that repository, and in a folder that is in no repository it is the folder's files. The dialog's header says which of the three it is. Enter or a click opens the file in Neovim at the line the agent touched.
+- **pick** opens a dialog listing the files the tab's agent worked on, from the log the agent keeps, then the Git changes no log names, then the paths on its screen. Each part is shown as soon as it is read: Git's changes first, then the agent's own files. Typing searches the files in scope. In a TMR workspace that is the files of each Git project under the tab's folder, with the TMR shell repository left out and SVN projects not read yet. In a Git repository it is that repository, and in a folder that is in no repository it is the folder's files. The dialog's header says which of the three it is. Enter or a click opens the file in Neovim at the line the agent touched; **alt-y** copies its path. See [Find a file](#find-a-file).
+- **find** opens the same dialog on every file of the workspace.
 - **reveal** shows the Files panel and gives the tree the keyboard on the file Neovim has open.
 - **compose** opens a Neovim buffer of its own to write a message for the terminal you are in, as [Compose a message](#compose-a-message) describes.
 
@@ -104,6 +106,14 @@ Inside Neovim, the mod's Lua plugin maps `<leader>e` to **toggle** and `<leader>
 The message goes to the terminal whose pane the key was pressed in. From the Files panel or the tab's Neovim it goes to the tab's only agent, or, with no agent there, to the tab's only terminal. With several and none of them focused, TMR asks you to focus the one you mean. The tab's own Neovim and a compose buffer are never the target.
 
 Herdr will not answer a dialog for you. A program waiting on a prompt, such as an agent on a permission decision, refuses the send, and the message then stays in its file, whose path the error gives.
+
+## Find a file
+
+**alt-p**, bound to `tmr-nvim.find`, opens the picker's dialog on every file of the workspace: the files of each Git project the nearest `tmr.yml` declares under the tab's folder, with the TMR shell repository left out and SVN projects not read yet. Without a manifest it is the Git repository the folder is in, and in a folder that is in no repository it is the folder's own files. The header says which of the three it is and how many rows are listed; typing searches them all.
+
+**alt-o**, bound to `tmr-nvim.pick`, lists what the agent worked on: Git's changes come first, then the agent's own files from its session log, then the paths on its screen. Each part is shown as soon as it is read, so the list is usable before the log has been mined; the footer says while the log is still being read.
+
+In both, **alt-y** copies the selected file's path to the clipboard: relative to the folder the agent works in, or, for a file outside it, relative to the workspace, or its absolute path. A toast shows what was copied, and the dialog stays open.
 
 ## The Files panel
 
