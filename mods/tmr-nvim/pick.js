@@ -186,7 +186,7 @@ export class Picker {
     // tab's nvim: a copy that stays does the work, and the editor takes the
     // keyboard once the dialog is gone.
     closeOverlay(props().overlay);
-    run(`tmr-nvim.open:${this.tab}:${encodeURIComponent(row.path)}:${row.line ?? ""}`);
+    run(`tmr-nvim.open:${this.tab}:${encodeURIComponent(row.path)}:${row.line ?? ""}:`);
   }
 
   // alt-y: the path as the agent's folder sees it, else as the workspace

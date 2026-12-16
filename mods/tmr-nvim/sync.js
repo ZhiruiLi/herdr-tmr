@@ -455,19 +455,21 @@ export class Sync {
     cx.notify();
   }
 
-  // The picker's choice: the file in the tab's nvim, at the line the agent
-  // touched. The picker closes itself first, so the work is done here, by a
-  // copy that stays.
+  // `open:<tab>:<path>:<line>:<column>` (the picker, cmd-o / cmd-p, and TMR's
+  // Open in nvim): the file in the tab's nvim, at the line the agent touched.
+  // The picker and the request's popup close themselves first, so the work is
+  // done here, by a copy that stays.
   async openFile(tab, parts, cx) {
-    const line = Number(parts.at(-1)) || null;
-    const path = decodeURIComponent(parts.slice(0, -1).join(":"));
-    if (!tab || !path) return;
-    // The picker's file: nvim opens beside the tab and the Files panel is left
-    // as it is, so that a file from the agent's output does not bring the tree
-    // with it. The Files button shows the pair again.
+    const column = Number(parts.at(-1)) || null;
+    const line = Number(parts.at(-2)) || null;
+    const path = decodeURIComponent(parts.slice(0, -2).join(":"));
+    if (!tab) return;
+    // A file asked for by the picker or by TMR's Open in nvim: nvim opens beside
+    // the tab and the Files panel is left as it is, so that such a file does not
+    // bring the tree with it. The Files button shows the pair again.
     this.tabState(tab).solo = true;
     try {
-      const made = await open(tab, { path, line }, cx);
+      const made = await open(tab, { path: path || null, line, column }, cx);
       if (made?.missing) openCard({ kind: "nvim", ...made.missing });
     } catch (e) {
       notify({ title: "tmr-nvim", body: String(e?.message ?? e), level: "error" });

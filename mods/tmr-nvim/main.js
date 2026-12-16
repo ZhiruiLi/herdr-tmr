@@ -18,17 +18,17 @@
 //   for the tab's nvim. TMR opens a changed file this way.
 //
 // Requests:
-//   { action: "open", tab, path?, line?, column? }  open a file in the tab's nvim, starting it if needed
+//   { action: "open", tab, path?, line?, column? }  open a file in the tab's nvim, starting it if needed, alone
 //   { action: "toggle", tab }                       what the Files button does for that tab
 //   { action: "close", tab }                        end the tab's nvim
 
 import { View, div } from "gpui-kit";
 import { checking, closeOverlay, focused, layout, notify, props, run } from "herdr";
 import { nvim, place } from "./lib.js";
-import { close, open } from "./nvim.js";
+import { close } from "./nvim.js";
 import { treeMode } from "./ops.js";
 import { hidePanel, panelState, showFiles, unhideNvim } from "./panel.js";
-import { Card, openCard } from "./card.js";
+import { Card } from "./card.js";
 import { Dialog } from "./dialog.js";
 import { KeyHelp } from "./keys-help.js";
 import { Picker } from "./pick.js";
@@ -64,12 +64,10 @@ async function handle(request, cx) {
   if (request.action === "close") return close(tab);
   if (request.action === "toggle") return toggleFiles({ space: focused()?.space ?? null, tab }, cx);
   if (request.action !== "open") return notify({ title: "tmr-nvim", body: `Unknown request: ${request.action}`, level: "error" });
-  try {
-    const made = await open(tab, { path: request.path ?? null, line: request.line ?? null, column: request.column ?? null }, cx);
-    if (made?.missing) openCard({ kind: "nvim", ...made.missing });
-  } catch (error) {
-    notify({ title: "tmr-nvim", body: String(error?.message ?? error), level: "error" });
-  }
+  // The controller does it: the popup that carries the request closes at once,
+  // and the control block, which stays, opens the file. Like a picked file it
+  // shows nvim alone, leaving the Files panel as it is.
+  run(`tmr-nvim.open:${tab}:${encodeURIComponent(request.path ?? "")}:${request.line ?? ""}:${request.column ?? ""}`);
 }
 
 export default class TmrNvim extends View {
