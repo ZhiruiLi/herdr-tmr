@@ -128,7 +128,7 @@ In both, **alt-y** copies the selected file's path to the clipboard: relative to
 
 ## Scratch notes
 
-**alt-m**, bound to `tmr-nvim.scratch`, opens the space's scratch notes in the tab's Neovim: one Markdown file per space, kept in `~/.config/tmr-nvim/scratch/` and never in the space's folder, so that it does not land in a project. The file is named after the space, for example `CozyMain.md`. A space with no name a file name can hold, and each of two spaces that share a name, gets its id added.
+**alt-m**, bound to `tmr-nvim.scratch`, opens the space's scratch notes in the tab's Neovim: one Markdown file per space, kept in `~/.config/tmr-nvim/scratch/` and never in the space's folder, so that it does not land in a project. The file is named after the space and its id, for example `CozyMain-sp3d58f72f320d10dd1fdc80846829389c.md`. The id is what tells the files apart, so two spaces that share a name each keep their own, a name no file name can hold (one in Chinese, say) leaves just the id, and a space that is renamed keeps the file it already had.
 
 The file is made the first time you write it. Neovim opens alone, as it does for a picked file, and **Files** (alt-e) shows the pair again.
 
