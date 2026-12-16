@@ -5,17 +5,22 @@
 // Chmara, https://github.com/ChmaraX/herdr-nvim): src/agentfiles/{mod,pi,claude,
 // codex,agy,scan,rows}.rs, src/extract.rs, src/gitscan.rs, src/pathkey.rs and
 // src/picker.rs's fuzzy_match. Upstream reads the filesystem directly; a mod
-// has no file API, so every read, listing and existence check goes through one
-// batched shell call (PowerShell on Windows, sh elsewhere).
+// reads the home folder with its own fs (the session logs live there) and
+// goes through one batched shell call (PowerShell on Windows, sh elsewhere)
+// for everything else: paths outside the home folder, the environment, the
+// core's state and the process table.
 //
 // The picker UI calls:
 //   gather(ctx)            -> { rows, repo, guessed, empty, note }
+//     ctx.repoRows === false leaves the repo's own rows out (they are for
+//     fuzzy search, which the UI does with repoFiles when the person types).
 //   repoFiles(repo)        -> the repo's files, absolute, for fuzzy search
 //   fuzzy(paths, query, n) -> the best matching paths, best first
 // The pure parts (rows, the log readers, extract, the parsers) are exported so
 // the mod's test harness can hold them against upstream's own cases.
 
 import { agents, exec, focused, hc, home, panes, readTextFile, spaces, terminalRows, terminals } from "herdr";
+import * as fs from "fs/promises";
 import { canonical, child, inside, join, key, same, statePath, windows } from "./path.js";
 
 const NOTHING_TO_PICK = "nothing yet: no session log, no git changes, no paths on the agent's screen";
@@ -409,10 +414,18 @@ function statUnits(paths) {
 
 // Runs `ops` in as few shell calls as their size allows, and answers one
 // result per op, in order. A call that fails answers null for its ops.
+// What the mod's own fs can answer (a file or folder inside the home folder,
+// where the session logs are) is answered here, with no process at all.
 async function io(ops) {
   const results = new Array(ops.length).fill(null);
+  const rest = [];
+  for (let index = 0; index < ops.length; index++) {
+    const here = await local(ops[index]);
+    if (here === undefined) rest.push({ op: ops[index], index });
+    else results[index] = here;
+  }
   const units = [];
-  ops.forEach((op, index) => {
+  rest.forEach(({ op, index }) => {
     if (op.kind === "stat") {
       for (const paths of statUnits(op.paths)) units.push({ op: { kind: "stat", paths }, index, part: true });
     } else units.push({ op, index, part: false });
@@ -454,6 +467,63 @@ async function io(ops) {
     });
   }
   return results;
+}
+
+// The home folder, as the mod's own fs reads it.
+const HOME = canonical(home() ?? "") || null;
+const isMissing = (error) => error?.code === "ENOENT" || error?.code === "ENOTDIR";
+
+// One op answered by the mod's own fs, or undefined when it cannot answer
+// it: a path outside the home folder (its fs reads only there) or a read it
+// refuses. The shell batch takes those.
+async function local(op) {
+  const paths = op.kind === "stat" ? op.paths : [op.path];
+  if (!HOME || !Array.isArray(paths) || !paths.length) return undefined;
+  if (!paths.every((path) => typeof path === "string" && path !== "" && inside(canonical(path), HOME))) return undefined;
+  try {
+    if (op.kind === "read") {
+      if (await tooBig(op.path)) return undefined;
+      return { ok: true, text: await fs.readFile(op.path, "utf8") };
+    }
+    if (op.kind === "head") {
+      if (await tooBig(op.path)) return undefined;
+      const text = await fs.readFile(op.path, "utf8");
+      const head = text.split("\n").slice(0, Number(op.lines) || 1).join("\n");
+      return { ok: true, text: head ? `${head}\n` : "" };
+    }
+    if (op.kind === "list") {
+      const names = await fs.readdir(op.path);
+      if (names.length > 5000) return undefined;
+      const entries = [];
+      for (const name of names) {
+        const stat = await fs.stat(child(op.path, name)).catch(() => null);
+        entries.push({ name, mtime: stat ? Math.floor(stat.mtimeMs / 1000) : null, dir: Boolean(stat?.isDirectory?.()) });
+      }
+      return entries;
+    }
+    if (op.kind === "stat") {
+      return Promise.all(op.paths.map(async (path) => {
+        const stat = await fs.stat(path).catch(() => null);
+        if (!stat) return { kind: "-", mtime: null };
+        return { kind: stat.isDirectory() ? "d" : "f", mtime: Math.floor(stat.mtimeMs / 1000) };
+      }));
+    }
+  } catch (error) {
+    if (isMissing(error)) {
+      if (op.kind === "list") return [];
+      if (op.kind === "stat") return op.paths.map(() => ({ kind: "-", mtime: null }));
+      return { ok: false, text: "" };
+    }
+    return undefined;
+  }
+  return undefined;
+}
+
+// A file the mod should not read whole (the shell batch streams it, and caps
+// what it prints): a session log can be very large.
+async function tooBig(path) {
+  const stat = await fs.stat(path).catch(() => null);
+  return Boolean(stat && stat.size > 8 * 1024 * 1024);
 }
 
 // ---------------------------------------------------------------------------
@@ -1088,13 +1158,14 @@ async function gitToplevel(cwd) {
 }
 
 // What git says about the repo `toplevel` is: its changes, its diff stats and
-// its files. Never mutates: status, diff and ls-files only.
-async function gitFacts(toplevel) {
+// its files. Never mutates: status, diff and ls-files only. `files: false`
+// leaves the file list out, for a caller that searches the repo itself.
+async function gitFacts(toplevel, { files: wantFiles = true } = {}) {
   if (!toplevel) return null;
   const [status, numstat, files] = await Promise.all([
     gitRun(["--no-optional-locks", "-C", toplevel, "status", "--porcelain"]),
     gitRun(["-C", toplevel, "diff", "HEAD", "--numstat"]),
-    gitRun(["-C", toplevel, "ls-files", "--cached", "--others", "--exclude-standard", "-z"]),
+    wantFiles ? gitRun(["-C", toplevel, "ls-files", "--cached", "--others", "--exclude-standard", "-z"]) : null,
   ]);
   return {
     toplevel,
@@ -1721,7 +1792,9 @@ export async function gather(ctx = {}) {
     agent.reported = agent.pid === null ? null : resumeOf(agent.address, agent.pid);
   });
 
-  const git = gitFacts(top);
+  // The repo's file list is only for the rows a caller lists; a caller that
+  // searches the repo itself (the mod's picker does) does not need it here.
+  const git = gitFacts(top, { files: ctx.repoRows !== false });
   const mined = await mine(facts, agentEnv);
   const screen = mined.hasLog ? [] : tokensIn(await screenText(address));
   const tab = tabFolder(ctx, agentSpace);
@@ -1745,13 +1818,19 @@ export async function gather(ctx = {}) {
   ctx.send?.({ ...answer(build(null), { repo: top, guessed: Boolean(mined.note && mined.hasLog), note: mined.note, maxFiles }), partial: true });
 
   const factsNow = await git;
+  let all = null;
   if (factsNow) {
-    // An edit git shows no change for may have been committed since.
-    const since = mined.touches.map((touch) => touch.at).filter((at) => at !== null && at !== undefined);
-    if (since.length) factsNow.committed = await committedSince(top, Math.min(...since));
     await cache.ask(factsNow.changed);
+    all = build(factsNow);
+    // An edit git shows no change for may have been committed since: only
+    // then is the log of what was committed worth reading.
+    const since = mined.touches.map((touch) => touch.at).filter((at) => at !== null && at !== undefined);
+    if (since.length && all.some((row) => row.kind === "undone")) {
+      factsNow.committed = await committedSince(top, Math.min(...since));
+      all = build(factsNow);
+    }
   }
-  const all = build(factsNow);
+  if (!all) all = build(factsNow);
   if (factsNow) {
     // Changed rows open at their first changed line.
     const changed = all.filter((row) => row.kind !== "repo").slice(0, maxFiles)

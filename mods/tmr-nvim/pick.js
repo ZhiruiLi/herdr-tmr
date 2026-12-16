@@ -70,6 +70,8 @@ export class Picker {
           space: pick.space,
           terminal: pick.terminal,
           maxFiles: pick.maxFiles,
+          // The repo's files are searched here, when the person types.
+          repoRows: false,
           // The agent's own rows come before git answers.
           send: (partial) => { this.take(partial); cx.notify(); },
         });
