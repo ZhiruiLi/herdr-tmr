@@ -59,6 +59,18 @@ export async function makeCache() {
 // Read through a shell, which is the only way to feed `hc connect` its stdin.
 let docAt = 0, docValue = null;
 
+// The document in `stdout`, or null when the reply does not hold one.
+function documentIn(stdout) {
+  let doc = null;
+  for (const line of (stdout ?? "").split("\n")) {
+    try {
+      const message = JSON.parse(line);
+      if (message?.id === 2 && message.result) doc = message.result;
+    } catch {}
+  }
+  return doc;
+}
+
 export async function coreDoc() {
   if (docValue && Date.now() - docAt < 1000) return docValue;
   const dir = await makeCache();
@@ -69,20 +81,20 @@ export async function coreDoc() {
     "",
   ].join("\n");
   await fs.writeFile(file, request);
-  const quoted = windows() ? `'${file.replace(/'/g, "''")}'` : `'${file.replace(/'/g, "'\\''")}'`;
-  const r = await exec(
-    windows() ? "powershell" : "bash",
-    windows()
-      ? ["-NoProfile", "-NonInteractive", "-Command", `Get-Content -Raw -LiteralPath ${quoted} | hc connect`]
-      : ["-c", `hc connect < ${quoted}`],
-    { timeout: 8000 },
-  ).catch(() => ({ code: -1, stdout: "", stderr: "" }));
+  // The shells that can feed `hc connect` its stdin, fastest first: `cmd`
+  // starts in a fraction of the time PowerShell does. A reply that holds no
+  // document falls through to the next one.
+  const attempts = windows()
+    ? [
+        () => exec("cmd", ["/d", "/s", "/c", `hc connect < "${file.replace(/\//g, "\\")}"`], { timeout: 8000 }),
+        () => exec("powershell", ["-NoProfile", "-NonInteractive", "-Command", `Get-Content -Raw -LiteralPath '${file.replace(/'/g, "''")}' | hc connect`], { timeout: 8000 }),
+      ]
+    : [() => exec("bash", ["-c", `hc connect < '${file.replace(/'/g, "'\\''")}'`], { timeout: 8000 })];
   let doc = null;
-  for (const line of (r.stdout ?? "").split("\n")) {
-    try {
-      const message = JSON.parse(line);
-      if (message?.id === 2 && message.result) doc = message.result;
-    } catch {}
+  for (const attempt of attempts) {
+    const r = await attempt().catch(() => ({ code: -1, stdout: "", stderr: "" }));
+    doc = documentIn(r.stdout);
+    if (doc) break;
   }
   // A document that could not be read stays the last one read, not "no tabs".
   if (doc) {

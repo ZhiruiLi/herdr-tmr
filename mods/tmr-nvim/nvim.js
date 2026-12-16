@@ -86,11 +86,19 @@ export async function nvimBinary(config) {
 }
 
 // The nvim to run, or why there is none: { bin }, or { missing } as the
-// "Neovim is needed" card shows it.
+// "Neovim is needed" card shows it. A probe starts a process that costs more
+// than everything else an open does, so a usable nvim is remembered for a
+// while. A missing one is looked for again each time, so that one just
+// installed is found.
+const PROBE_MS = 5 * 60 * 1000;
+let probed = null; // { at, key, bin }
+
 export async function usableNvim(config) {
+  if (probed && probed.key === config.nvim && Date.now() - probed.at < PROBE_MS) return { bin: probed.bin };
   const found = await nvimBinary(config);
   if (!found) return { missing: { bin: config.nvim, need: NEED, found: null } };
   if (found.version && found.version < NEED) return { missing: { bin: found.bin, need: NEED, found: found.version } };
+  probed = { at: Date.now(), key: config.nvim, bin: found.bin };
   return { bin: found.bin };
 }
 
@@ -192,9 +200,12 @@ async function show(pane, cx) {
 // The pane a new nvim splits from: the tab's root node, so that nvim runs
 // beside every pane of the tab, full height; else the focused pane, else any.
 export async function anchorPane(tab) {
+  const own = panes().filter((p) => p.tab === tab);
+  // A tab with one pane: splitting from it is the same as splitting from the
+  // tab's root, and costs no read of the core's layout document.
+  if (own.length === 1) return own[0].pane;
   const root = await rootNode(tab);
   if (root) return root;
-  const own = panes().filter((p) => p.tab === tab);
   return (own.find((p) => p.focused) ?? own[0])?.pane ?? null;
 }
 
@@ -328,9 +339,9 @@ export async function currentState(tab) {
 // over when it goes).
 export async function open(tab, { path = null, line = null, column = null, focus = true } = {}, cx) {
   const config = await settings();
-  const missing = await nvimMissing(config);
-  if (missing) return { missing };
-  const nvim = (await nvimBinary(config)).bin;
+  const found = await usableNvim(config);
+  if (found.missing) return { missing: found.missing };
+  const nvim = found.bin;
   const terminal = terminalOf(tab);
   if (terminal) return reuse(tab, terminal, { path, line, column, focus, cx, config, nvim });
   return start(tab, { folder: await folderOf(tabCwd(tab)), path, line, column, focus, cx, config, nvim });
@@ -352,8 +363,8 @@ export async function aim(tab, folder, cx) {
   const terminal = terminalOf(tab);
   if (!terminal || !folder) return false;
   const config = await settings();
-  const found = await nvimBinary(config);
-  if (!found) return false;
+  const found = await usableNvim(config);
+  if (found.missing) return false;
   const address = terminal.labels?.[ADDR] ?? listenAddress(tab);
   await send(found.bin, address, `v:lua.require('tmr-nvim.aim').aim('${vimString(folder)}')`, { cx }).catch(() => null);
   return true;
@@ -364,9 +375,9 @@ export async function aim(tab, folder, cx) {
 // nvim runs in a terminal). Resolves with nvim's JSON answer.
 export async function fsOp(tab, request, cx) {
   const config = await settings();
-  const missing = await nvimMissing(config);
-  if (missing) return { missing };
-  const nvim = (await nvimBinary(config)).bin;
+  const found = await usableNvim(config);
+  if (found.missing) return { missing: found.missing };
+  const nvim = found.bin;
   if (!terminalOf(tab)) await start(tab, { folder: await folderOf(tabCwd(tab)), cx, config, nvim });
   const terminal = terminalOf(tab);
   if (!terminal) throw new Error("The tab's Neovim is not running.");
@@ -401,9 +412,9 @@ export async function toggle(tab, state, { preview = null, cx } = {}) {
   if (state === "close") return { closed: close(tab) };
   if (preview) return makePreview(tab, preview, cx);
   const config = await settings();
-  const missing = await nvimMissing(config);
-  if (missing) return { missing };
-  const nvim = (await nvimBinary(config)).bin;
+  const found = await usableNvim(config);
+  if (found.missing) return { missing: found.missing };
+  const nvim = found.bin;
   const terminal = terminalOf(tab);
   if (terminal) return reuse(tab, terminal, { cx, config, nvim });
   return start(tab, { folder: await folderOf(tabCwd(tab)), cx, config, nvim });
