@@ -87,6 +87,7 @@ Both installer scripts add a floating block that keeps a copy of `tmr-nvim` list
 "alt-e": "tmr-nvim.toggle",
 "alt-o": "tmr-nvim.pick",
 "alt-p": "tmr-nvim.find",
+"alt-m": "tmr-nvim.scratch",
 "alt-i": "tmr-nvim.compose",
 "alt-shift-e": "tmr-nvim.reveal"
 ```
@@ -94,6 +95,7 @@ Both installer scripts add a floating block that keeps a copy of `tmr-nvim` list
 - **toggle** opens or closes the Files panel and the tab's Neovim together. A parked Neovim keeps running, so its buffers come back with the next toggle.
 - **pick** opens a dialog listing the files the tab's agent worked on, from the log the agent keeps, then the Git changes no log names, then the paths on its screen. Each part is shown as soon as it is read: Git's changes first, then the agent's own files. Typing searches the files in scope. In a TMR workspace that is the files of each Git project under the tab's folder, with the TMR shell repository left out and SVN projects not read yet. In a Git repository it is that repository, and in a folder that is in no repository it is the folder's files. The dialog's header says which of the three it is. Enter or a click opens the file in Neovim at the line the agent touched; **alt-y** copies its path. See [Find a file](#find-a-file).
 - **find** opens the same dialog on every file of the workspace.
+- **scratch** opens the space's scratch notes in the tab's Neovim; see [Scratch notes](#scratch-notes).
 - **reveal** shows the Files panel and gives the tree the keyboard on the file Neovim has open.
 - **compose** opens a Neovim buffer of its own to write a message for the terminal you are in, as [Compose a message](#compose-a-message) describes.
 
@@ -116,6 +118,12 @@ Herdr will not answer a dialog for you. A program waiting on a prompt, such as a
 Opening a file from either dialog shows the tab's Neovim pane alone. The Files panel is left as it is, open or closed, so a file from the agent's output does not bring the tree with it; **Files** (alt-e) shows the pair again.
 
 In both, **alt-y** copies the selected file's path to the clipboard: relative to the folder the agent works in, or, for a file outside it, relative to the workspace, or its absolute path. A toast shows what was copied and the dialog closes. A copy that failed leaves the dialog open, so it can be tried again.
+
+## Scratch notes
+
+**alt-m**, bound to `tmr-nvim.scratch`, opens the space's scratch notes in the tab's Neovim: one Markdown file per space, kept in `~/.config/tmr-nvim/scratch/` and never in the space's folder, so that it does not land in a project. The file is named after the space, for example `CozyMain.md`. A space with no name a file name can hold, and each of two spaces that share a name, gets its id added.
+
+The file is made the first time you write it. Neovim opens alone, as it does for a picked file, and **Files** (alt-e) shows the pair again.
 
 ## The Files panel
 

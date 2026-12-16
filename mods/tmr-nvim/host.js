@@ -42,6 +42,17 @@ export async function stage(file) {
   return out.path ?? dest;
 }
 
+// A folder of the mod's own, wherever it is: the mod's fs may refuse one
+// outside the app home, and the script makes it then.
+export async function makeDir(dir) {
+  try {
+    await fs.mkdir(dir, { recursive: true });
+  } catch {
+    await script("mkdir", [dir]).catch(() => {});
+  }
+  return dir;
+}
+
 export async function makeCache() {
   try {
     await fs.mkdir(CACHE(), { recursive: true });
