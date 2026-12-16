@@ -23,8 +23,8 @@ function M.start(out)
   })
   vim.bo.filetype = "markdown"
   vim.bo.swapfile = false
-  vim.bo.backup = false
-  vim.bo.undofile = false
+  vim.o.backup = false
+  vim.o.undofile = false
   vim.wo.wrap = true
   vim.wo.linebreak = true
   vim.o.laststatus = 2
