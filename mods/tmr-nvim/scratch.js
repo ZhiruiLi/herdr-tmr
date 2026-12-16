@@ -61,7 +61,7 @@ export async function openScratch(tab, path, cx) {
     if (!terminal) return;
     const address = terminal.labels?.["tmr-nvim.addr"] ?? listenAddress(tab);
     // A Vimscript expression: its arguments are strings, not a table.
-    await send(nvim.bin, address, `v:lua.require('tmr-nvim').scratch_open(${luaString(path)}, 'tab')`, { retryMs: 8000, cx });
+    await send(nvim.bin, address, `v:lua.require('tmr-nvim').scratch_open(${luaString(path)}, 'tab')`, { retryMs: 8000, cx, expect: true });
   } catch (error) {
     // The nvim was closed while the notes were being opened: not an error.
     if (!terminalOf(tab)) return;
