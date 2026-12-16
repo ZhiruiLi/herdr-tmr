@@ -262,10 +262,10 @@ function M.send(agent, text, opts) return require("tmr-nvim.agents").deliver(age
 -- tab variable the marks are in, `SCRATCH_LABEL` the tab's name.
 function M.scratch_file() return require("tmr-nvim.scratch").file() end
 
--- `scratch_open(path, how)` is the form for the Vimscript expressions the
--- mod sends over `--remote-expr`, where a table cannot be written.
-function M.scratch_open(opts, how)
-  if type(opts) == "string" then opts = { path = opts, how = how } end
+-- `scratch_open(path, how, single)` is the form for the Vimscript expressions
+-- the mod sends over `--remote-expr`, where a table cannot be written.
+function M.scratch_open(opts, how, single)
+  if type(opts) == "string" then opts = { path = opts, how = how, single = single } end
   return require("tmr-nvim.scratch").open(opts)
 end
 

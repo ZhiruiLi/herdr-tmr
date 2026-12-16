@@ -130,7 +130,7 @@ In both, **alt-y** copies the selected file's path to the clipboard: relative to
 
 **alt-m**, bound to `tmr-nvim.scratch`, opens the space's scratch notes in the tab's Neovim: one Markdown file per space, kept in `~/.config/tmr-nvim/scratch/` and never in the space's folder, so that it does not land in a project. The file is named after the space and its id, for example `CozyMain-sp3d58f72f320d10dd1fdc80846829389c.md`. The id is what tells the files apart, so two spaces that share a name each keep their own, a name no file name can hold (one in Chinese, say) leaves just the id, and a space that is renamed keeps the file it already had.
 
-The notes open in a tab of their own, shown and called SCRATCH. Neovim has no name for a tab page, so the plugin draws the tabline while a scratch tab is there and puts the one it found back when none is left. The buffer and the tab carry a variable, `SCRATCH_VAR` (`tmr_nvim_scratch`), whose value is the file's path, and the buffer is written when you leave it, when insert mode ends, and a second after a change made outside it. No other option of the buffer, of the window or of Neovim is set.
+The notes open in a tab of their own, shown and called SCRATCH, and the other tabs that show nothing (what a Neovim started for them has) are closed, so that they are the only tab; a tab with a file or unsaved changes stays. Neovim has no name for a tab page, so the plugin draws the tabline while a scratch tab is there and puts the one it found back when none is left. The buffer and the tab carry a variable, `SCRATCH_VAR` (`tmr_nvim_scratch`), whose value is the file's path, and the buffer is written when you leave it, when insert mode ends, and a second after a change made outside it. No other option of the buffer, of the window or of Neovim is set.
 
 A Neovim you started yourself in a Herdr terminal can do the same, and open the notes in any way you like:
 
@@ -139,6 +139,7 @@ local hn = require("tmr-nvim")
 
 hn.scratch_file()                     -- the path; a Lua error when this nvim is in no Herdr space
 hn.scratch_open({ how = "tab" })      -- "tab" (the default), "buffer", "split", "vsplit", "float", or a function(path)
+hn.scratch_open({ how = "tab", single = true })  -- and close the other tabs that show nothing
 hn.scratch_mark()                     -- a buffer and tab opened some other way
 
 hn.is_scratch(bufnr)                  -- whether a buffer (the current one by default) is a scratch

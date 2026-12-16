@@ -159,6 +159,21 @@ local function plain_wins(tab)
   end, vim.api.nvim_tabpage_list_wins(tab))
 end
 
+-- The tabs other than `keep` that show nothing: one window with an empty,
+-- unnamed, unmodified buffer (what a nvim started without a file has).
+local function empty_tabs(keep)
+  local out = {}
+  for _, tab in ipairs(vim.api.nvim_list_tabpages()) do
+    if tab ~= keep and #plain_wins(tab) == 1 then
+      local buf = vim.api.nvim_win_get_buf(vim.api.nvim_tabpage_get_win(tab))
+      if vim.api.nvim_buf_get_name(buf) == "" and vim.bo[buf].buftype == "" and not vim.bo[buf].modified then
+        out[#out + 1] = tab
+      end
+    end
+  end
+  return out
+end
+
 local function truncate(text, width)
   while text ~= "" and vim.fn.strdisplaywidth(text) > width do
     text = vim.fn.strcharpart(text, 0, vim.fn.strchars(text) - 1)
@@ -246,6 +261,9 @@ end
 --   "split"   a split of the current window ("vsplit" for a vertical one)
 --   "float"   a floating window
 --   a function  called with the path; whatever it opens is marked
+-- `opts.single` (with "tab"): the other tabs that show nothing are closed, so
+-- that the notes are the only tab a nvim started for them has. A tab with a
+-- file or with unsaved changes stays.
 -- Anything else raises a Lua error. No option of the buffer or of nvim is
 -- set; the file is made when it is first written (or by the autosave).
 function M.open(opts)
@@ -261,6 +279,11 @@ function M.open(opts)
     end
     vim.cmd("tabedit " .. vim.fn.fnameescape(path))
     show_tabline()
+    if opts.single then
+      local mine = vim.api.nvim_get_current_tabpage()
+      local others = vim.tbl_filter(function(other) return other ~= mine end, vim.api.nvim_list_tabpages())
+      if #others > 0 and #empty_tabs(mine) == #others then pcall(vim.cmd, "tabonly") end
+    end
   elseif how == "buffer" then
     vim.cmd("edit " .. vim.fn.fnameescape(path))
   elseif how == "split" then
