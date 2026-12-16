@@ -11,8 +11,10 @@
 //   tab's nvim pane follows the panel. An opening counts even when the
 //   look sees it only after a tab switch (the switch itself never opens it). Switching the panel to Changes leaves
 //   nvim open (Changes opens files in it).
-// - the tab's nvim pane appeared or went (picker, `open`, gitview, `:q`): the
-//   panel follows the pane.
+// - the tab's nvim pane appeared or went (gitview, `:q`, TMR's Open in
+//   nvim): the panel follows the pane. Not the picker's `open` (cmd-o,
+//   cmd-p): that one opens the pane alone and leaves the panel as it is
+//   (`solo`, cleared when the person shows the panel or nvim goes).
 // With `tree = "nvim"` the tab bar has no Files button (`filesButton`) and
 // the panel never stays: cmd-e opens or closes the tab's nvim alone
 // (`tmr-nvim.files`), with nvim's own explorer.
@@ -144,7 +146,7 @@ export class Sync {
   // - memory: the preview Files closed, which the next Files opens again.
   tabState(tab) {
     let t = this.tabs.get(tab);
-    if (!t) this.tabs.set(tab, (t = { expect: null, kept: false, keepAt: 0, memory: null }));
+    if (!t) this.tabs.set(tab, (t = { expect: null, kept: false, keepAt: 0, memory: null, solo: false }));
     return t;
   }
 
@@ -229,8 +231,11 @@ export class Sync {
       local: !spaces().find((s) => s.id === f.space)?.machine,
       kept: t.kept,
       hidByTreeKey,
+      solo: t.solo,
     });
     if (want.kept !== undefined) t.kept = want.kept;
+    // The person showed the panel, or nvim went: the pane follows the panel again.
+    if (want.kept === false || want.panel === "show") t.solo = false;
     // Our own show or hide: nothing for the next look to follow.
     if (want.panel === "show") { this.panelTo(true, () => showFiles(p)); cur.files = true; }
     if (want.panel === "hide") { this.panelTo(false, () => hidePanel(p)); cur.files = false; }
@@ -457,6 +462,10 @@ export class Sync {
     const line = Number(parts.at(-1)) || null;
     const path = decodeURIComponent(parts.slice(0, -1).join(":"));
     if (!tab || !path) return;
+    // The picker's file: nvim opens beside the tab and the Files panel is left
+    // as it is, so that a file from the agent's output does not bring the tree
+    // with it. The Files button shows the pair again.
+    this.tabState(tab).solo = true;
     try {
       const made = await open(tab, { path, line }, cx);
       if (made?.missing) openCard({ kind: "nvim", ...made.missing });
@@ -491,6 +500,7 @@ export class Sync {
     if (!f?.tab || !p || this.busy) return;
     const at = place(f);
     this.tabState(f.tab).kept = false;
+    this.tabState(f.tab).solo = false;
     this.busy = true;
     try {
       const mode = await treeMode();
