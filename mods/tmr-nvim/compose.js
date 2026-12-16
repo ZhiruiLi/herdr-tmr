@@ -137,7 +137,11 @@ export async function compose(at, cx) {
       await cx.sleep(POLL_MS);
       text = await readTextFile(out).catch(() => null);
       if (text !== null || !isLive(session.terminal) || !panes().some((p) => p.pane === session.pane)) break;
-      if (Date.now() - session.started > WATCH_MS) return;
+      // A buffer still open after that long is the person's own: leave it be.
+      if (Date.now() - session.started > WATCH_MS) {
+        sessions.delete(tab);
+        return;
+      }
     }
     sessions.delete(tab);
     await finish(session, text);
