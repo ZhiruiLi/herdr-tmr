@@ -38,12 +38,13 @@ export async function scratchFile(id, all = spaces()) {
   return found ? `${dir}/${found}` : `${dir}/${fileName(id, all)}`;
 }
 
-// What the pane of the tab's nvim is called while it shows the notes: with one
-// tab the tabline stays hidden, so the pane header is what says so.
+// What the pane of the tab's nvim is called while a window of it shows the
+// notes: the notes are a buffer among the others, so the pane header is what
+// says so.
 export const SCRATCH_PANE = "Neovim Scratch";
 
 // The key (alt-m): the space's scratch notes are opened or closed by the
-// controller (`toggleScratch`), in a tab of the tab's nvim, called SCRATCH.
+// controller (`toggleScratch`), as a buffer in the tab's nvim.
 export async function scratch(at) {
   if (!at?.tab || !at.space) return notify({ title: "tmr-nvim", body: "Open a tab first.", level: "warning" });
   if (!spaces().some((s) => s.id === at.space)) {
@@ -55,9 +56,10 @@ export async function scratch(at) {
 }
 
 // The controller's part of `tmr-nvim.scratch-toggle:<tab>:<path>` (alt-m): the
-// tab's nvim, started when the tab has none, closes the notes' tab when it has
-// one and opens it when it has not (the Lua side marks the buffer and the tab,
-// and calls the tab SCRATCH), and its pane takes the keyboard.
+// tab's nvim, started when the tab has none, opens the notes in the window it
+// has when they are not shown, and gives that window back what it showed when
+// they are (the Lua side marks the buffer and autosaves it), and its pane
+// takes the keyboard.
 export async function toggleScratch(tab, path, cx) {
   if (!tab || !path) return;
   const nvim = await usableNvim(await settings());
@@ -69,14 +71,22 @@ export async function toggleScratch(tab, path, cx) {
     // Closed while it was starting: there is no nvim to open the notes in.
     if (!terminal) return;
     const address = terminal.labels?.["tmr-nvim.addr"] ?? listenAddress(tab);
-    // A Vimscript expression: its arguments are strings, not a table.
-    // Once, and the answer is not read: changing tabs can lose it, and asking
-    // again would toggle twice. The nvim tells the controller what it did.
-    await send(nvim.bin, address, `v:lua.require('tmr-nvim').scratch_toggle(${luaString(path)}, 'tab', v:true)`, { once: true, cx });
+    // A Vimscript expression: its argument is a string, not a table.
+    // Once, and the answer is not read: changing what is shown can lose it,
+    // and asking again would toggle twice. The nvim tells the controller what
+    // it did, through its request file.
+    await send(nvim.bin, address, `v:lua.require('tmr-nvim').scratch_buffer_toggle(${luaString(path)})`, { once: true, cx });
   } catch (error) {
     // The nvim was closed while the notes were being opened: not an error.
     if (!terminalOf(tab)) return;
-    notify({ title: "tmr-nvim", body: String(error?.message ?? error), level: "error" });
+    const why = String(error?.message ?? error);
+    // A Neovim started before the plugin opened the notes as a buffer has no
+    // such function. It is not asked for the old thing, which would close a
+    // tab: restarting that Neovim is what brings the new one.
+    if (why.includes("scratch_buffer_toggle")) {
+      return notify({ title: "tmr-nvim", body: "This Neovim was started before tmr-nvim's last update. Restart it to open the notes as a buffer.", level: "warning" });
+    }
+    notify({ title: "tmr-nvim", body: why, level: "error" });
   }
 }
 

@@ -8,6 +8,10 @@
 -- the buffer or of nvim is set here, but the tabline that shows a scratch
 -- tab's name (put back when no scratch tab is left) and the buffer's own
 -- autosave.
+--
+-- The mod's key (alt-m) opens the notes as a plain buffer in the window nvim
+-- has (`open_buffer`, `close_buffer`): the tab is not marked, and the pane of
+-- that nvim is named for the notes while a window of it shows them.
 local hc = require("tmr-nvim.hc")
 
 local M = {}
@@ -134,17 +138,111 @@ end
 -- Marks the buffer and the tab as scratch: both get the variable, with the
 -- file's path. `opts.buf` and `opts.tab` default to the current ones, and
 -- `opts.path` to the buffer's own name, or to this space's scratch file when
--- the buffer has none. The buffer is autosaved from then on.
+-- the buffer has none. `opts.tab = false` marks the buffer alone: a buffer
+-- shown in a window of a tab is not a scratch tab. The buffer is autosaved
+-- from then on.
 function M.mark(opts)
   opts = opts or {}
   local buf = opts.buf or vim.api.nvim_get_current_buf()
-  local tab = opts.tab or vim.api.nvim_get_current_tabpage()
+  local tab = opts.tab
+  if tab == nil then tab = vim.api.nvim_get_current_tabpage() end
   local path = opts.path or vim.api.nvim_buf_get_name(buf)
   if path == "" then path = M.file() end
   vim.api.nvim_buf_set_var(buf, M.VAR, path)
-  vim.api.nvim_tabpage_set_var(tab, M.VAR, path)
+  if tab then vim.api.nvim_tabpage_set_var(tab, M.VAR, path) end
   autosave(buf)
   return path
+end
+
+-- ---------------------------------------------------------------------------
+-- A buffer in a window
+-- ---------------------------------------------------------------------------
+
+-- What a window showed before the notes (a window variable): where closing
+-- them goes back to.
+local PREV = "tmr_nvim_scratch_prev"
+
+-- The window of this tab page that shows a scratch buffer, the current one
+-- first, or nil. A floating window is not the pane's, and is left alone.
+local function scratch_win()
+  local cur = vim.api.nvim_get_current_win()
+  if M.is_buffer(vim.api.nvim_win_get_buf(cur)) then return cur end
+  for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+    if vim.api.nvim_win_get_config(win).relative == "" and M.is_buffer(vim.api.nvim_win_get_buf(win)) then return win end
+  end
+end
+
+-- Whether a window of this tab page shows the notes.
+function M.shown() return scratch_win() ~= nil end
+
+-- What the mod was last told about the notes being shown.
+local told = nil
+
+-- The mod names the pane of this nvim for the notes while they are shown in
+-- it, and takes the name back when they are not. A buffer comes and goes in
+-- the same pane, so what the mod is told follows what this tab page shows,
+-- and only when that changes. It is told through its request file, as for a
+-- tab: the answer of a request that changes buffers is not always there.
+local function report()
+  vim.schedule(function()
+    local verb = M.shown() and "scratch-opened" or "scratch-gone"
+    if verb == told then return end
+    told = verb
+    pcall(function() require("tmr-nvim.app").request(verb) end)
+  end)
+end
+
+-- Starts that, once: when the notes are first opened as a buffer.
+local watching = false
+local function watch_shown()
+  if watching then return end
+  watching = true
+  vim.api.nvim_create_autocmd({ "BufEnter", "BufWinEnter", "BufWinLeave", "BufDelete", "TabEnter" }, {
+    group = vim.api.nvim_create_augroup("tmr_nvim_scratch_shown", { clear = true }),
+    callback = report,
+  })
+end
+
+-- Opens the notes in the current window as a plain buffer (`edit`, which
+-- leaves the folder where it is) and marks the buffer alone. What the window
+-- showed is remembered, so that closing the notes goes back to it.
+function M.open_buffer(path)
+  local win = vim.api.nvim_get_current_win()
+  path = path or M.file()
+  local before = vim.api.nvim_win_get_buf(win)
+  if not M.is_buffer(before) then vim.api.nvim_win_set_var(win, PREV, before) end
+  vim.cmd("edit " .. vim.fn.fnameescape(path))
+  M.mark({ path = path, tab = false })
+  watch_shown()
+  report()
+  return path
+end
+
+-- Closes the notes when a window of this tab page shows them: they are
+-- written, and that window goes back to the buffer it showed before (the
+-- alternate one when the notes were opened some other way, an empty buffer
+-- when there is none). True when they are closed; false and an error when
+-- they are not shown, or when they hold changes that could not be written.
+function M.close_buffer()
+  local win = scratch_win()
+  if not win then return false, "the scratch notes are not shown" end
+  local buf = vim.api.nvim_win_get_buf(win)
+  if vim.bo[buf].modified then
+    if vim.api.nvim_buf_get_name(buf) == "" then return false, "the notes have no file to write to" end
+    pcall(vim.api.nvim_buf_call, buf, function() vim.cmd("silent! write") end)
+    if vim.bo[buf].modified then return false, "the notes could not be written" end
+  end
+  local ok, prev = pcall(vim.api.nvim_win_get_var, win, PREV)
+  -- `:edit` takes over an empty unnamed buffer, so what was remembered can be
+  -- the notes themselves: then the alternate buffer, if it is not the notes.
+  if not ok or not vim.api.nvim_buf_is_valid(prev) or M.is_buffer(prev) then
+    ok, prev = pcall(vim.api.nvim_win_call, win, function() return vim.fn.bufnr("#") end)
+    prev = (ok and type(prev) == "number" and prev > 0 and not M.is_buffer(prev)) and prev or nil
+  end
+  if prev then vim.api.nvim_win_set_buf(win, prev)
+  else vim.api.nvim_win_call(win, function() vim.cmd("enew") end) end
+  pcall(vim.api.nvim_win_del_var, win, PREV)
+  return true
 end
 
 -- ---------------------------------------------------------------------------
