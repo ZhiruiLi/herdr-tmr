@@ -6,7 +6,7 @@ The mod finds the nearest ancestor `tmr.yml` from the active Herdr space's folde
 
 Select **All changes** at the top of the sidebar to see the changed files in the current scope, grouped by repository. File rows show their status and added and removed line counts. **Binary** marks detected binary changes, **Properties** marks SVN property-only edits, and **—** means counts are unavailable. Git counts combine staged and working-tree edits. Select a repository in the sidebar to see its own files, Git branch and ahead/behind counts against the locally known upstream, SVN working-copy root revision, or status error. Use **Refresh** for an immediate scan. The visible tab also refreshes while the Herdr window is focused.
 
-Click a file to see its diff. The embedded preview defaults to **Unified**, which shows one column with old and new line numbers. The **Expand** dialog defaults to **Split**, which aligns old and new content in two columns and wraps long lines. TMR remembers the mode separately for the embedded preview and the dialog. Git keeps the staged and working-tree patches in separate sections in both modes.
+Click a file to see its diff. Drag a divider between the repository list, the file list and the diff to change their widths; TMR keeps the widths and never lets the diff be squeezed out. The embedded preview defaults to **Unified**, which shows one column with old and new line numbers. The **Expand** dialog defaults to **Split**, which aligns old and new content in two columns and wraps long lines. TMR remembers the mode separately for the embedded preview and the dialog. Git keeps the staged and working-tree patches in separate sections in both modes.
 
 ## Choose the repository scope
 
@@ -224,7 +224,7 @@ foreach ($mod in 'tmr', 'tmr-nvim', 'tmr-nvim-header') {
 
 ### Add TMR to the top-right toolbar
 
-Click **TMR** beside **Files** and **Changes** to open or close the right panel without switching tabs. The panel follows the active space and opens on **All changes**. Click a file to see its diff on the right of the full-height file list. Use **Expand** for a larger preview. A narrow panel opens the larger preview directly. Use **Repositories** to select an individual checkout and access **Branches…** and **Update**.
+Click **TMR** beside **Files** and **Changes** to open or close the right panel without switching tabs. The panel follows the active space and opens on **All changes**. Click a file to see its diff on the right of the full-height file list, and drag the divider between them to change how much each gets. Use **Expand** for a larger preview. A narrow panel opens the larger preview directly. Use **Repositories** to select an individual checkout and access **Branches…** and **Update**.
 
 With the mod installed and Herdr running, run the following from the clone in PowerShell. If you are using the built-in **Herdr** layout, duplicate it first using **Duplicate layout** in the command palette.
 

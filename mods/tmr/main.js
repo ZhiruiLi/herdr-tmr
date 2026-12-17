@@ -14,6 +14,18 @@ const BRANCH_LIMIT = 200;
 const PANEL_SPLIT_MIN = 540;
 // The TMR panel's width while the tab's Neovim pane (the tmr-nvim extension) is shown.
 const COMPACT_PANEL = 600;
+// The columns beside the diff: the width each starts at, and as far as a drag may take it.
+const COLUMNS = {
+  sidebar: { key: "tmr/column/sidebar", width: 226, min: 150, max: 520 },
+  files: { key: "tmr/column/files", width: 320, min: 200, max: 760 },
+  // The panel's list takes a share of the panel's width until it is dragged.
+  list: { key: "tmr/column/list", width: 0, min: 220, max: 100000 },
+};
+const LIST_SHARE = 0.39;
+// What the diff keeps of the width, whatever the columns beside it are dragged to.
+const DIFF_MIN = 300;
+// A divider's hit area. The line it draws is one pixel of it.
+const SPLIT_WIDTH = 7;
 const DIFF_ROW_HEIGHT = 21;
 const DIFF_FONT_SIZE = 12;
 const DIFF_GUTTER_WIDTH = 39;
@@ -32,6 +44,10 @@ const activeWrites = new Set();
 
 function errorMessage(error) {
   return error?.message || String(error);
+}
+
+function clamp(value, min, max) {
+  return Math.min(Math.max(value, min), max);
 }
 
 function layoutNode(node, id) {
@@ -179,6 +195,12 @@ export default class Tmr extends View {
     this.nvimAvailable = false;
     this.compacted = false;
     if (checking()) return;
+    // The widths a drag left behind, kept as the scope choice is.
+    this.columns = {};
+    for (const [kind, column] of Object.entries(COLUMNS)) {
+      const stored = Number(localStorage.getItem(column.key));
+      if (Number.isFinite(stored) && stored >= column.min) this.columns[kind] = stored;
+    }
     if (this.diffView) {
       const repo = this.diffView.repo;
       const file = this.diffView.file;
@@ -237,6 +259,79 @@ export default class Tmr extends View {
     }
     const here = focused();
     return here?.space === this.spaceId && here?.tab === this.tabId;
+  }
+
+  // The width of each column beside the diff, in the pixels the layout uses:
+  // what a drag left, else what it starts at, and never so far that the diff
+  // is squeezed out of the width.
+  columnWidths() {
+    const total = this.width ?? 0;
+    const fit = (kind, other) => {
+      const column = COLUMNS[kind];
+      const wanted = this.columns?.[kind] ?? (kind === "list" ? Math.round(total * LIST_SHARE) : column.width);
+      const room = total ? total - other - DIFF_MIN : column.max;
+      return Math.round(clamp(wanted, column.min, Math.max(column.min, Math.min(column.max, room))));
+    };
+    const sidebar = fit("sidebar", 0);
+    return { sidebar, files: fit("files", sidebar), list: fit("list", 0) };
+  }
+
+  // The width of the whole view. The app reports sizes in window pixels; the
+  // layout is described in the pixels before zoom.
+  measure(width, cx) {
+    const logical = width / (settings().zoom || 1);
+    if (this.width === logical) return;
+    this.width = logical;
+    cx.notify();
+  }
+
+  // A divider takes the pointer's left button. From then on the root follows
+  // the pointer across the window, and the width it reaches is kept when the
+  // button is released.
+  startDrag(kind, event, cx) {
+    if (!this.columns) this.columns = {};
+    this.drag = { kind, x: event.position.x, width: this.columnWidths()[kind] };
+    cx.notify();
+  }
+
+  dragTo(event, cx) {
+    const drag = this.drag;
+    if (!drag) return;
+    // A drag that ends outside the window has no release: the next move
+    // reports no button, and that ends it.
+    if (event.pressed_button !== "left") return this.endDrag(cx);
+    const column = COLUMNS[drag.kind];
+    const other = drag.kind === "files" ? this.columnWidths().sidebar : 0;
+    const room = this.width ? this.width - other - DIFF_MIN : column.max;
+    const width = drag.width + (event.position.x - drag.x) / (settings().zoom || 1);
+    this.columns[drag.kind] = Math.round(clamp(width, column.min, Math.max(column.min, Math.min(column.max, room))));
+    cx.notify();
+  }
+
+  endDrag(cx) {
+    const drag = this.drag;
+    if (!drag) return;
+    this.drag = null;
+    localStorage.setItem(COLUMNS[drag.kind].key, String(this.columnWidths()[drag.kind]));
+    cx.notify();
+  }
+
+  // The divider between two columns: a one-pixel line with a hit area a few
+  // pixels wide, which takes the pointer's left button to drag the column on
+  // its left.
+  divider(id, kind, t) {
+    return div().id(id).w(SPLIT_WIDTH).flex_none().h_full().border_l(1).border_color(t.border)
+      .cursor_col_resize().hover(style => style.bg(t.hover))
+      .when(this.drag?.kind === kind, el => el.bg(t.selected))
+      .on_mouse_down("left", (event, cx) => this.startDrag(kind, event, cx));
+  }
+
+  // While a divider is dragged, the root follows the pointer wherever it goes
+  // in the window, and the button's release ends the drag.
+  followDrag(el) {
+    return el
+      .on_window_mouse_move((event, cx) => this.dragTo(event, cx))
+      .on_window_mouse_up("left", (_event, cx) => this.endDrag(cx));
   }
 
   // While the tab's Neovim pane is shown, the TMR panel gives up width so the editor has room;
@@ -1057,11 +1152,12 @@ export default class Tmr extends View {
     const root = v_flex().id("tmr-panel").size_full().min_h(0).min_w(0).overflow_hidden()
       .bg(t.background).text_color(t.foreground).text_size(13)
       .on_size_change(({ width }, cx) => {
-        const logicalWidth = width / settings().zoom;
+        const logicalWidth = width / (settings().zoom || 1);
         if (this.panelWidth === logicalWidth) return;
-        this.panelWidth = logicalWidth;
+        this.panelWidth = this.width = logicalWidth;
         cx.notify();
-      });
+      })
+      .when(Boolean(this.drag), el => this.followDrag(el));
     if (!checking() && (!this.panelReady || (focused()?.space ?? null) !== this.spaceId)) {
       const writing = this.switching || this.updateReport?.running;
       if (!writing && !this.panelSync) {
@@ -1106,12 +1202,15 @@ export default class Tmr extends View {
     else if (this.showRepositories || !this.mode) {
       body.child(scroll("tmr-panel-repositories", this.renderRepositoryList(t, fileCount)));
     } else {
+      const widths = this.columnWidths();
       body.child(h_flex().flex_1().min_h(0).min_w(0)
         .child(div().h_full().min_h(0).min_w(0)
-          .when(showDiff, el => el.w("39%").flex_none().border_r(1).border_color(t.border))
+          .when(showDiff, el => el.w(widths.list).flex_none())
           .when(!showDiff, el => el.flex_1())
           .child(this.allChanges || !repo ? this.renderAllChanges(t) : this.renderFiles(repo, t)))
-        .when(showDiff, el => el.child(div().flex_1().h_full().min_h(0).min_w(0).child(this.renderPreview(repo, t)))));
+        .when(showDiff, el => el
+          .child(this.divider("tmr-split-list", "list", t))
+          .child(div().flex_1().h_full().min_h(0).min_w(0).child(this.renderPreview(repo, t)))));
     }
     return root.child(body);
   }
@@ -1128,8 +1227,11 @@ export default class Tmr extends View {
     const showAllChanges = Boolean(this.allChanges && this.mode === "tmr");
     const scopeEnabled = Boolean(this.mode === "tmr" && !this.loading && !this.busy);
     const where = this.manifestPath || this.results[0]?.root || "";
+    const widths = this.columnWidths();
     return v_flex().id("tmr").size_full().min_h(0).min_w(0).overflow_hidden()
       .bg(t.background).text_color(t.foreground).text_size(13)
+      .on_size_change(({ width }, cx) => this.measure(width, cx))
+      .when(Boolean(this.drag), el => this.followDrag(el))
       .child(h_flex().flex_none().h(43).px(10).gap(12).items_center().border_b(1).border_color(t.border)
         .child(div().flex_none().font_semibold().child(this.title()))
         .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.muted).child(where))
@@ -1141,11 +1243,13 @@ export default class Tmr extends View {
           .child(this.renderRun("update", t))
           .child(this.renderRun("rebase", t))))
       .child(h_flex().flex_1().min_h(0).min_w(0)
-        .child(div().w(226).flex_none().h_full().min_h(0).border_r(1).border_color(t.border)
+        .child(div().w(widths.sidebar).flex_none().h_full().min_h(0)
           .child(scroll("tmr-repositories", this.renderRepositoryList(t, fileCount))))
+        .child(this.divider("tmr-split-repositories", "sidebar", t))
         .when(showAllChanges || Boolean(repo), el => el
-          .child(div().w(320).flex_none().h_full().min_h(0).border_r(1).border_color(t.border)
-            .child(showAllChanges ? this.renderAllChanges(t) : this.renderFiles(repo, t))))
+          .child(div().w(widths.files).flex_none().h_full().min_h(0)
+            .child(showAllChanges ? this.renderAllChanges(t) : this.renderFiles(repo, t)))
+          .child(this.divider("tmr-split-files", "files", t)))
         .child(div().flex_1().h_full().min_w(0).min_h(0)
           .child(this.showUpdateReport ? this.renderUpdateReport(t)
             : this.branchPicker && repo ? this.renderBranchPicker(repo, t)
