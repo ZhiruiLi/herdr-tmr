@@ -38,9 +38,9 @@ export async function scratchFile(id, all = spaces()) {
   return found ? `${dir}/${found}` : `${dir}/${fileName(id, all)}`;
 }
 
-// What the pane of the tab's nvim is called while a window of it shows the
-// notes: the notes are a buffer among the others, so the pane header is what
-// says so.
+// What the pane of the tab's nvim is called while it shows a pad of the
+// scratch folder: the notes are a buffer among the others, so the pane header
+// is what says so.
 export const SCRATCH_PANE = "Neovim Scratch";
 
 // The key (alt-m): the space's scratch notes are opened or closed by the
@@ -90,17 +90,14 @@ export async function toggleScratch(tab, path, cx) {
   }
 }
 
-// The pane of the tab's nvim is named for the notes: the nvim asks the
-// controller (`scratch-opened`), which is the side that can name a pane.
-export function nameScratch(tab) {
+// The pane of the tab's nvim is named for the notes while it shows a pad
+// (`shown`), and takes the name back when it does not. A name that is not ours
+// is the person's and is left alone. The controller says which, from what the
+// nvim's state file says it shows (sync.js `namePane`); this is the side that
+// can name a pane.
+export function nameScratchPane(tab, shown) {
   const terminal = terminalOf(tab);
-  const pane = terminal && panes().find((p) => p.terminal === terminal.address)?.pane;
-  if (pane) run("pane.rename", { pane, name: SCRATCH_PANE });
-}
-
-// The name goes back when the notes are closed (`scratch-gone`). A name that
-// is not ours is the person's.
-export function unnameScratch(tab) {
-  const pane = panes().find((p) => p.tab === tab && p.terminal && p.name === SCRATCH_PANE)?.pane;
-  if (pane) run("pane.rename", { pane, name: "" });
+  const pane = terminal && panes().find((p) => p.terminal === terminal.address);
+  if (!pane || (shown ? pane.name === SCRATCH_PANE : pane.name !== SCRATCH_PANE)) return;
+  run("pane.rename", { pane: pane.pane, name: shown ? SCRATCH_PANE : "" });
 }

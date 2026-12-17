@@ -48,10 +48,11 @@
 import { focused, layout, nextCommand, notify, panes, readTextFile, run, setShared, shared, spaces, terminals } from "herdr";
 import { makeCache } from "./host.js";
 import { nvim, place } from "./lib.js";
-import { open, requestPath } from "./nvim.js";
+import { open, readState, requestPath, terminalOf } from "./nvim.js";
 import { appConfig, treeMode } from "./ops.js";
+import { canonical, inside } from "./path.js";
 import { find, pick } from "./pick.js";
-import { nameScratch, scratch, toggleScratch, unnameScratch } from "./scratch.js";
+import { nameScratchPane, scratch, scratchDir, toggleScratch } from "./scratch.js";
 import { scratches } from "./scratches.js";
 import { openCard, welcome } from "./card.js";
 import { compose } from "./compose.js";
@@ -142,16 +143,15 @@ export class Sync {
         seen.set(tab, request.n);
         if (was === undefined || request.n <= was || focused()?.tab !== tab) return;
         if (request.verb === "toggle") await this.toggleTree(cx);
-        // The scratch notes opened or closed: the pane is named for them, or not.
-        else if (request.verb === "scratch-opened") nameScratch(tab);
-        else if (request.verb === "scratch-gone") unnameScratch(tab);
+        // The scratch notes opened or closed: look at what the nvim shows now.
+        else if (request.verb === "scratch-opened" || request.verb === "scratch-gone") await this.namePane(tab);
         else await this.reveal(cx);
       };
       await makeCache();
-      for (const tab of tabs()) await ask(tab);
+      for (const tab of tabs()) { await ask(tab); await this.namePane(tab); }
       for (;;) {
         await cx.sleep(700);
-        for (const tab of tabs()) await ask(tab);
+        for (const tab of tabs()) { await ask(tab); await this.namePane(tab); }
       }
     });
   }
@@ -555,5 +555,17 @@ export class Sync {
     if (!want.shown && (shared("tmr-nvim.tree-laid-out") ?? 0) === want.since) return;
     this.pendingFocus = null;
     goToTree(want.terminal);
+  }
+
+  // The pane of the tab's nvim is named for the notes while its window shows
+  // a pad of the scratch folder, whichever way that file was opened, and takes
+  // the name back when it shows something else. The nvim's state file names
+  // the file it has entered; an old request (`scratch-opened`,
+  // `scratch-gone`) only says to look now.
+  async namePane(tab) {
+    if (focused()?.tab !== tab || !terminalOf(tab)) return;
+    const state = await readState(tab).catch(() => null);
+    const file = typeof state?.file === "string" && state.file ? canonical(state.file) : null;
+    nameScratchPane(tab, Boolean(file) && inside(file, canonical(scratchDir())));
   }
 }

@@ -10,8 +10,9 @@
 -- autosave.
 --
 -- The mod's key (alt-m) opens the notes as a plain buffer in the window nvim
--- has (`open_buffer`, `close_buffer`): the tab is not marked, and the pane of
--- that nvim is named for the notes while a window of it shows them.
+-- has (`open_buffer`, `close_buffer`): the tab is not marked. The mod names
+-- the pane of that nvim for the notes while it shows a file of the scratch
+-- folder, from the state file, however that file was opened.
 local hc = require("tmr-nvim.hc")
 
 local M = {}
@@ -175,34 +176,6 @@ end
 -- Whether a window of this tab page shows the notes.
 function M.shown() return scratch_win() ~= nil end
 
--- What the mod was last told about the notes being shown.
-local told = nil
-
--- The mod names the pane of this nvim for the notes while they are shown in
--- it, and takes the name back when they are not. A buffer comes and goes in
--- the same pane, so what the mod is told follows what this tab page shows,
--- and only when that changes. It is told through its request file, as for a
--- tab: the answer of a request that changes buffers is not always there.
-local function report()
-  vim.schedule(function()
-    local verb = M.shown() and "scratch-opened" or "scratch-gone"
-    if verb == told then return end
-    told = verb
-    pcall(function() require("tmr-nvim.app").request(verb) end)
-  end)
-end
-
--- Starts that, once: when the notes are first opened as a buffer.
-local watching = false
-local function watch_shown()
-  if watching then return end
-  watching = true
-  vim.api.nvim_create_autocmd({ "BufEnter", "BufWinEnter", "BufWinLeave", "BufDelete", "TabEnter" }, {
-    group = vim.api.nvim_create_augroup("tmr_nvim_scratch_shown", { clear = true }),
-    callback = report,
-  })
-end
-
 -- Opens the notes in the current window as a plain buffer (`edit`, which
 -- leaves the folder where it is) and marks the buffer alone. What the window
 -- showed is remembered, so that closing the notes goes back to it.
@@ -213,8 +186,6 @@ function M.open_buffer(path)
   if not M.is_buffer(before) then vim.api.nvim_win_set_var(win, PREV, before) end
   vim.cmd("edit " .. vim.fn.fnameescape(path))
   M.mark({ path = path, tab = false })
-  watch_shown()
-  report()
   return path
 end
 
