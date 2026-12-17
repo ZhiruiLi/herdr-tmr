@@ -27,7 +27,8 @@
 //
 // It also takes `tmr-nvim.pick` (cmd-o: a file from the agent's output,
 // pick.js), `tmr-nvim.find` (cmd-p: any file of the workspace), `tmr-nvim.scratch`
-// (alt-m: the space's scratch notes in nvim; scratch.js),
+// (alt-m: the space's scratch notes in nvim; scratch.js), `tmr-nvim.scratches`
+// (alt-shift-m: every space's scratch notes in one dialog; scratches.js),
 // `tmr-nvim.compose` (alt-i: a message for an agent, written in a
 // Neovim buffer of its own; compose.js), `tmr-nvim.reveal` (cmd-shift-e, `<leader>E` in nvim):
 // open the pair if needed, then hand the tree the keyboard (`pane.go` right
@@ -51,6 +52,7 @@ import { open, requestPath } from "./nvim.js";
 import { appConfig, treeMode } from "./ops.js";
 import { find, pick } from "./pick.js";
 import { nameScratch, scratch, toggleScratch, unnameScratch } from "./scratch.js";
+import { scratches } from "./scratches.js";
 import { openCard, welcome } from "./card.js";
 import { compose } from "./compose.js";
 import { wanted } from "./sync-rule.js";
@@ -99,6 +101,8 @@ export class Sync {
         else if (verb === "find") find(place());
         // The space's scratch notes, in the tab's nvim.
         else if (verb === "scratch") scratch(place());
+        // Every space's scratch notes, in one dialog.
+        else if (verb === "scratches") scratches(place());
         // `scratch-toggle:<tab>:<path>`: the notes in a tab of their own, called
         // SCRATCH, opened or closed. The tab's nvim opens alone, as for a picked
         // file: the Files panel is left as it is.

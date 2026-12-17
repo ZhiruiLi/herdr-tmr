@@ -22,13 +22,18 @@ function fileName(id, all) {
   return `${base ? base + "-" : ""}${safeName(id)}.md`;
 }
 
+// What a file of the space `id` is called, by its name: `scratchFile` looks
+// for one with it, and the notes panel (scratches.js) reads every file's space
+// with it.
+export const filePattern = (id) => new RegExp(`(?:^|-)${safeName(id)}\\.md$`);
+
 // The file of the space `id`. A space keeps the file it has when it is
 // renamed: its id is in the file's name, and a file that already carries it is
 // the space's. A name no file name can hold (one in Chinese, say) leaves only
 // the id, and two spaces of one name each get their own.
 export async function scratchFile(id, all = spaces()) {
   const dir = scratchDir();
-  const pattern = new RegExp(`(?:^|-)${safeName(id)}\\.md$`);
+  const pattern = filePattern(id);
   const found = (await fs.readdir(dir).catch(() => [])).find((name) => pattern.test(name));
   return found ? `${dir}/${found}` : `${dir}/${fileName(id, all)}`;
 }

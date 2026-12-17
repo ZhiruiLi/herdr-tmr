@@ -61,6 +61,12 @@ async function readKeys() {
   try { return JSON.parse(text ?? "{}"); } catch { return {}; }
 }
 
+// The key the person bound to `command`, or null: what a hint names, as the
+// welcome card does.
+export async function boundKey(command) {
+  return keyFor(await readKeys(), command);
+}
+
 // `path` as the card shows it: the home folder as "~".
 const shown = (path) => tilde(canonical(path), canonical(home()));
 

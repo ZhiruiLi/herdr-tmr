@@ -88,6 +88,7 @@ Both installer scripts add a floating block that keeps a copy of `tmr-nvim` list
 "alt-o": "tmr-nvim.pick",
 "alt-p": "tmr-nvim.find",
 "alt-m": "tmr-nvim.scratch",
+"alt-shift-m": "tmr-nvim.scratches",
 "alt-i": "tmr-nvim.compose",
 "alt-shift-e": "tmr-nvim.reveal"
 ```
@@ -96,6 +97,7 @@ Both installer scripts add a floating block that keeps a copy of `tmr-nvim` list
 - **pick** opens a dialog listing the files the tab's agent worked on, from the log the agent keeps, then the Git changes no log names, then the paths on its screen. Each part is shown as soon as it is read: Git's changes first, then the agent's own files. Typing searches the files in scope. In a TMR workspace that is the files of each Git project under the tab's folder, with the TMR shell repository left out and SVN projects not read yet. In a Git repository it is that repository, and in a folder that is in no repository it is the folder's files. The dialog's header says which of the three it is. Enter or a click opens the file in Neovim at the line the agent touched; **alt-y** copies its path. See [Find a file](#find-a-file).
 - **find** opens the same dialog on every file of the workspace.
 - **scratch** opens the space's scratch notes in the tab's Neovim, and closes them when they are open; see [Scratch notes](#scratch-notes).
+- **scratches** opens a dialog with the scratch notes of every space, to read them together and to see all their to-dos; see [All scratch notes](#all-scratch-notes).
 - **reveal** shows the Files panel and gives the tree the keyboard on the file Neovim has open.
 - **compose** opens a Neovim buffer of its own to write a message for the terminal you are in, as [Compose a message](#compose-a-message) describes.
 
@@ -150,6 +152,12 @@ hn.scratch_buffer()                   -- a loaded scratch buffer and its path, o
 ```
 
 Every way marks the buffer and the tab it opened in, so what is scratch is asked the same way however it was opened. Add `~/.config/herdr-app/mods/tmr-nvim/nvim` to that Neovim's `runtimepath` first.
+
+## All scratch notes
+
+**alt-shift-m**, bound to `tmr-nvim.scratches`, opens a dialog with the scratch notes of every space. Each pad is a section: the space's name, its file name, and the number of its open and done to-dos, then its lines with their line numbers. Open to-dos are drawn in the theme's yellow and done ones are muted, and the header counts the pads and the to-dos. Typing filters the lines, and a pad whose name matches shows all of its lines. **alt-t**, or the **Todos** button, leaves only the to-do lines. **↑** and **↓** move the selection; **⏎**, or a click, opens that pad in the tab's Neovim at that line, showing Neovim alone as the picker does. **Esc** closes the dialog.
+
+The dialog reads the files on disk and writes nothing: a pad is edited in Neovim, and one opened this way is a plain buffer, without the SCRATCH tab, the marks or the autosave that **alt-m** gives the space's own notes. A pad whose space is gone is still listed, marked **no space**, and one that cannot be read is marked **unreadable**.
 
 ## Send text to an agent
 

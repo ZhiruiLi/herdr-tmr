@@ -11,7 +11,8 @@
 // - a dialog with props {dialog}: the tree's new/rename/copy/delete prompts
 //   (dialog.js); with props {help}: its key list (keys-help.js); with props
 //   {card}: the welcome and "Neovim is needed" (card.js); with props {pick}:
-//   the file picker (pick.js);
+//   the file picker (pick.js); with props {scratches}: every space's scratch
+//   notes (scratches.js);
 // - an overlay, `mod.open:tmr-nvim`: does what the Files button does, then
 //   closes;
 // - a one-pixel popup carrying a request (props {request}): another mod asks
@@ -33,6 +34,7 @@ import { Dialog } from "./dialog.js";
 import { KeyHelp } from "./keys-help.js";
 import { Picker } from "./pick.js";
 import { Preview } from "./preview.js";
+import { Scratches } from "./scratches.js";
 import { Sync } from "./sync.js";
 import { Tree } from "./tree-view.js";
 
@@ -72,11 +74,12 @@ async function handle(request, cx) {
 
 export default class TmrNvim extends View {
   init(_props, cx) {
-    const { overlay, role, dialog, help, preview, card, pick, request } = props() ?? {};
+    const { overlay, role, dialog, help, preview, card, pick, request, scratches } = props() ?? {};
     // `herdr-app check` loads the mod for real: no pane, no nvim, no watch.
     if (checking()) return;
     if (preview) this.part = new Preview(props(), cx);
     else if (pick) this.part = new Picker(pick, cx);
+    else if (scratches) this.part = new Scratches(scratches, cx);
     else if (help) this.part = new KeyHelp(cx);
     else if (dialog) this.part = new Dialog(cx);
     else if (card) this.part = new Card(cx);
