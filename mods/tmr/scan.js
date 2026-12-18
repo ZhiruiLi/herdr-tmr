@@ -494,7 +494,8 @@ export async function branchChanges(exec, repo) {
     command(exec, repo, "git", [...GIT_DIFF, "--name-status", "--no-renames", "-z", start.point]),
     command(exec, repo, "git", [...GIT_DIFF, "--no-renames", "--numstat", "-z", start.point])
   ]);
-  if (!statuses.endsWith("\0") || (counts && !counts.endsWith("\0"))) throw new Error("Incomplete Git diff output");
+  // Nothing changed: Git prints nothing at all, which is no output to check.
+  if ((statuses && !statuses.endsWith("\0")) || (counts && !counts.endsWith("\0"))) throw new Error("Incomplete Git diff output");
   const entries = statuses.split("\0").filter(Boolean);
   const files = [];
   for (let index = 0; index + 1 < entries.length; index += 2) files.push({ path: entries[index + 1], code: entries[index] });
