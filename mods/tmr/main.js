@@ -1,7 +1,7 @@
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, Scrollbar, v_virtual_list } from "gpui-base";
 import { appHome, checking, closeOverlay, exec, focused, layout, notify, openOverlay, panes, props, readTextFile, run, setShared, settings, shared, spaces, terminals, theme, window } from "herdr";
-import { previewRows, splitRows } from "./diff.js";
+import { previewRows, splitRows, wrapRows } from "./diff.js";
 import { baseName, branchChanges, branchFileDiff, commitFileDiff, fileDiff, findManifest, gitBranches, gitCommit, gitHistory, gitToplevel, readProjects, rebaseRepository, repoLineStats, reposInDirectory, repoStatus, slashPath, switchGitBranch, updateRepository } from "./scan.js";
 import { Viewer } from "./viewer.js";
 
@@ -90,16 +90,26 @@ function diffMode(expanded) {
   return preferred === "unified" || preferred === "split" ? preferred : expanded ? "split" : "unified";
 }
 
+// Long lines wrap to the width of the diff, unless that was turned off.
+function diffWrap() {
+  return shared("tmr.diffWrap") !== false;
+}
+
 // `state` keeps the measured width and the cached split rows of the view that shows the diff.
-function diffLayout(preview, state, split) {
+function diffLayout(preview, state, split, wrap) {
   const rows = preview ?? [];
-  const columns = Math.max(8, Math.floor(((state.diffWidth ?? 430) / 2 - DIFF_GUTTER_WIDTH - 42) / (DIFF_FONT_SIZE * 0.64)));
+  const width = state.diffWidth ?? 430;
+  // The characters that fit in a line: half the width for a column of the
+  // split, the rest of a unified row for its text. A character's width is
+  // estimated a little over a monospace cell, so that nothing overflows.
+  const fit = split ? width / 2 - DIFF_GUTTER_WIDTH - 42 : width - 2 * DIFF_GUTTER_WIDTH - 45;
+  const columns = wrap ? Math.max(8, Math.floor(fit / (DIFF_FONT_SIZE * 0.64))) : Infinity;
   if (split && preview && state.splitPreview?.columns !== columns) {
     state.splitPreview = { columns, rows: splitRows(rows, columns) };
   }
-  const shown = split ? state.splitPreview?.rows ?? [] : rows;
-  const longLine = split ? 0 : rows.reduce((max, row) => Math.max(max, row.text.length), 0);
-  return { shown, width: split ? 0 : Math.max(240, Math.min(24000, longLine * DIFF_FONT_SIZE + 140)) };
+  const shown = split ? state.splitPreview?.rows ?? [] : wrap ? wrapRows(rows, columns) : rows;
+  const longLine = wrap ? 0 : rows.reduce((max, row) => Math.max(max, row.text.length), 0);
+  return { shown, width: wrap ? 0 : Math.max(240, Math.min(24000, longLine * DIFF_FONT_SIZE * (split ? 2 : 1) + 140)) };
 }
 
 function diffRow(row, split, t) {
@@ -978,7 +988,8 @@ export default class Tmr extends View {
     if (!history.file) return message("Select a file to view its diff.", t);
     const mode = diffMode(false);
     const split = mode === "split";
-    const { shown, width } = diffLayout(history.preview, history, split);
+    const wrap = diffWrap();
+    const { shown, width } = diffLayout(history.preview, history, split, wrap);
     return v_flex().id("tmr-history-diff").size_full().min_h(0).min_w(0)
       .on_size_change(({ width }, cx) => {
         const logicalWidth = width / settings().zoom;
@@ -988,7 +999,8 @@ export default class Tmr extends View {
       })
       .child(h_flex().flex_none().min_w(0).px(10).py(6).gap(6).border_b(1).border_color(t.border)
         .children([["unified", "Unified"], ["split", "Split"]].map(([value, label]) =>
-          action("history-diff-" + value, label, t, () => setShared("tmr.diffMode.embedded", value), true, mode === value))))
+          action("history-diff-" + value, label, t, () => setShared("tmr.diffMode.embedded", value), true, mode === value)))
+        .child(action("history-diff-wrap", "Wrap", t, () => setShared("tmr.diffWrap", !wrap), true, wrap)))
       .when(split, el => el.child(splitHeader(t)))
       .child(!history.preview ? message("Loading diff…", t) : diffRows("tmr-history-diff/" + mode, shown, width, split, t));
   }
@@ -1234,7 +1246,8 @@ export default class Tmr extends View {
     const modeKey = this.diffView ? "tmr.diffMode.expanded" : "tmr.diffMode.embedded";
     const mode = diffMode(Boolean(this.diffView));
     const split = mode === "split";
-    const { shown, width } = diffLayout(this.preview, this, split);
+    const wrap = diffWrap();
+    const { shown, width } = diffLayout(this.preview, this, split, wrap);
     const id = "tmr-diff/" + mode;
     const file = this.filesOf(repo)?.find(file => file.path === this.selectedFile);
     const selected = this.panel && file;
@@ -1253,6 +1266,7 @@ export default class Tmr extends View {
         .child(h_flex().gap(4).items_center()
           .children([["unified", "Unified"], ["split", "Split"]].map(([value, label]) =>
             action("diff-" + value, label, t, () => setShared(modeKey, value), true, mode === value)))
+          .child(action("diff-wrap", "Wrap", t, () => setShared("tmr.diffWrap", !wrap), true, wrap))
           .child(div().flex_1())
           .when(Boolean(openable), el => el.child(action(this.nvimAvailable ? "open-in-nvim" : "open-file",
             this.nvimAvailable ? "Open in nvim" : "Open file", t, () => this.openFileInEditor(repo, file))))

@@ -57,6 +57,12 @@ function wrapRow(row, width) {
   return lines.map((text, i) => i === 0 ? { ...row, text } : { kind: row.kind, text });
 }
 
+// Every row of a unified diff as the lines it takes when `columns` characters
+// fit: a long line becomes several rows, the first keeping the line numbers.
+export function wrapRows(rows, columns) {
+  return rows.flatMap(row => wrapRow(row, columns));
+}
+
 export function splitRows(rows, width) {
   const split = [];
   let deleted = [], added = [];
