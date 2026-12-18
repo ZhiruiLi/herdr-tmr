@@ -31,7 +31,7 @@ function M.setup(config)
   require("tmr-nvim.commands").register()
   -- Default keymaps stay opt-out (keymaps = true) for backward compatibility.
   -- Prefer the :Tmr command or the Lua API and set keymaps = false to bind
-  -- your own; see :help tmr-nvim.
+  -- your own; the README's Shortcuts section lists both.
   if M.config.keymaps then
     local p = M.config.prefix
     map("x", p .. "c", function() M.comment_selection() end, "tmr-nvim: comment selection")
