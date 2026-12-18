@@ -59,12 +59,14 @@ export async function scratch(at) {
 // tab's nvim, started when the tab has none, opens the notes in the window it
 // has when they are not shown, and gives that window back what it showed when
 // they are (the Lua side marks the buffer and autosaves it), and its pane
-// takes the keyboard.
+// takes the keyboard. A nvim this press started for the notes ends with them
+// when they are closed and it shows nothing else.
 export async function toggleScratch(tab, path, cx) {
   if (!tab || !path) return;
   const nvim = await usableNvim(await settings());
   if (nvim.missing) return openCard({ kind: "nvim", ...nvim.missing });
   try {
+    const started = !terminalOf(tab);
     const made = await open(tab, { path: null }, cx);
     if (made?.missing) return openCard({ kind: "nvim", ...made.missing });
     const terminal = terminalOf(tab);
@@ -75,7 +77,7 @@ export async function toggleScratch(tab, path, cx) {
     // Once, and the answer is not read: changing what is shown can lose it,
     // and asking again would toggle twice. The nvim tells the controller what
     // it did, through its request file.
-    await send(nvim.bin, address, `v:lua.require('tmr-nvim').scratch_buffer_toggle(${luaString(path)})`, { once: true, cx });
+    await send(nvim.bin, address, `v:lua.require('tmr-nvim').scratch_buffer_toggle(${luaString(path)}, ${started ? "v:true" : "v:false"})`, { once: true, cx });
   } catch (error) {
     // The nvim was closed while the notes were being opened: not an error.
     if (!terminalOf(tab)) return;

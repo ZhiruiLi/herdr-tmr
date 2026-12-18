@@ -269,15 +269,16 @@ function M.scratch_open(opts, how, single)
   return require("tmr-nvim.scratch").open(opts)
 end
 
--- `scratch_buffer_toggle(path)`: the notes as a buffer in a window of the tab
--- page, which is what the mod's alt-m asks for: opened in the window nvim has
--- when no window shows them, written and closed by going back to what that
--- window showed when one does. "opened", "closed" or "kept" is answered. The
--- argument is a string, for the Vimscript expression the mod sends over
--- `--remote-expr`, where a table cannot be written.
-function M.scratch_buffer_toggle(path)
+-- `scratch_buffer_toggle(path, own)`: the notes as a buffer in a window of the
+-- tab page, which is what the mod's alt-m asks for: opened in the window nvim
+-- has when no window shows them, written and closed by going back to what
+-- that window showed when one does. `own` says the nvim was started for the
+-- notes: it ends with them when it shows nothing else. "opened", "closed" or
+-- "kept" is answered. The arguments are a string and a boolean, for the
+-- Vimscript expression the mod sends over `--remote-expr`.
+function M.scratch_buffer_toggle(path, own)
   local scratch = require("tmr-nvim.scratch")
-  if not scratch.shown() then scratch.open_buffer(path); return "opened" end
+  if not scratch.shown() then scratch.open_buffer(path, own == true); return "opened" end
   return scratch.close_buffer() and "closed" or "kept"
 end
 

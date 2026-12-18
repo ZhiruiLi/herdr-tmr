@@ -163,6 +163,10 @@ end
 -- them goes back to.
 local PREV = "tmr_nvim_scratch_prev"
 
+-- Whether the Neovim was started for the notes (a window variable): with
+-- nothing else in the window, closing them ends it, and its pane closes.
+local OWN = "tmr_nvim_scratch_own"
+
 -- The window of this tab page that shows a scratch buffer, the current one
 -- first, or nil. A floating window is not the pane's, and is left alone.
 local function scratch_win()
@@ -176,14 +180,24 @@ end
 -- Whether a window of this tab page shows the notes.
 function M.shown() return scratch_win() ~= nil end
 
+-- Whether a buffer is nothing to go back to: the notes themselves (`:edit`
+-- takes over an empty unnamed buffer, so what was remembered can be them), a
+-- buffer that is gone, or an empty unnamed one.
+local function nothing(buf)
+  if not vim.api.nvim_buf_is_valid(buf) or M.is_buffer(buf) then return true end
+  return vim.api.nvim_buf_get_name(buf) == "" and not vim.bo[buf].modified
+end
+
 -- Opens the notes in the current window as a plain buffer (`edit`, which
 -- leaves the folder where it is) and marks the buffer alone. What the window
--- showed is remembered, so that closing the notes goes back to it.
-function M.open_buffer(path)
+-- showed is remembered, so that closing the notes goes back to it. `own` says
+-- the nvim was started for them.
+function M.open_buffer(path, own)
   local win = vim.api.nvim_get_current_win()
   path = path or M.file()
   local before = vim.api.nvim_win_get_buf(win)
   if not M.is_buffer(before) then vim.api.nvim_win_set_var(win, PREV, before) end
+  vim.api.nvim_win_set_var(win, OWN, own == true)
   vim.cmd("edit " .. vim.fn.fnameescape(path))
   M.mark({ path = path, tab = false })
   return path
@@ -192,8 +206,11 @@ end
 -- Closes the notes when a window of this tab page shows them: they are
 -- written, and that window goes back to the buffer it showed before (the
 -- alternate one when the notes were opened some other way, an empty buffer
--- when there is none). True when they are closed; false and an error when
--- they are not shown, or when they hold changes that could not be written.
+-- when there is none). A window of a Neovim that was started for the notes
+-- closes with them when it showed nothing before, which ends that Neovim
+-- when it was the only window. True when they are closed; false and an error
+-- when they are not shown, or when they hold changes that could not be
+-- written.
 function M.close_buffer()
   local win = scratch_win()
   if not win then return false, "the scratch notes are not shown" end
@@ -204,15 +221,27 @@ function M.close_buffer()
     if vim.bo[buf].modified then return false, "the notes could not be written" end
   end
   local ok, prev = pcall(vim.api.nvim_win_get_var, win, PREV)
-  -- `:edit` takes over an empty unnamed buffer, so what was remembered can be
-  -- the notes themselves: then the alternate buffer, if it is not the notes.
-  if not ok or not vim.api.nvim_buf_is_valid(prev) or M.is_buffer(prev) then
-    ok, prev = pcall(vim.api.nvim_win_call, win, function() return vim.fn.bufnr("#") end)
-    prev = (ok and type(prev) == "number" and prev > 0 and not M.is_buffer(prev)) and prev or nil
+  local own = select(2, pcall(vim.api.nvim_win_get_var, win, OWN)) == true
+  if not ok or nothing(prev) then
+    -- Nothing to go back to: the alternate buffer, if it is something. A
+    -- Neovim that was started for the notes has nothing else to show.
+    if own then
+      prev = nil
+    else
+      ok, prev = pcall(vim.api.nvim_win_call, win, function() return vim.fn.bufnr("#") end)
+      prev = (ok and type(prev) == "number" and prev > 0 and not nothing(prev)) and prev or nil
+    end
   end
-  if prev then vim.api.nvim_win_set_buf(win, prev)
-  else vim.api.nvim_win_call(win, function() vim.cmd("enew") end) end
+  if prev then
+    vim.api.nvim_win_set_buf(win, prev)
+  elseif own and pcall(vim.api.nvim_win_call, win, function() vim.cmd("quit") end) then
+    -- The window is gone; with it the last one, so is the Neovim.
+    return true
+  else
+    vim.api.nvim_win_call(win, function() vim.cmd("enew") end)
+  end
   pcall(vim.api.nvim_win_del_var, win, PREV)
+  pcall(vim.api.nvim_win_del_var, win, OWN)
   return true
 end
 
