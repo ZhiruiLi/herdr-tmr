@@ -2,7 +2,7 @@ import { View, div } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, Scrollbar, v_virtual_list } from "gpui-base";
 import { appHome, checking, closeOverlay, exec, focused, layout, notify, openOverlay, panes, props, readTextFile, run, setShared, settings, shared, spaces, terminals, theme, window } from "herdr";
 import { previewRows, splitRows } from "./diff.js";
-import { baseName, commitFileDiff, fileDiff, findManifest, gitBranches, gitCommit, gitHistory, gitToplevel, readProjects, rebaseRepository, repoLineStats, reposInDirectory, repoStatus, slashPath, switchGitBranch, updateRepository } from "./scan.js";
+import { baseName, branchChanges, branchFileDiff, commitFileDiff, fileDiff, findManifest, gitBranches, gitCommit, gitHistory, gitToplevel, readProjects, rebaseRepository, repoLineStats, reposInDirectory, repoStatus, slashPath, switchGitBranch, updateRepository } from "./scan.js";
 import { Viewer } from "./viewer.js";
 
 const REFRESH_INTERVAL = 30000;
@@ -10,6 +10,9 @@ const STATUS_WORKERS = 6;
 const SCAN_NOTIFY_MS = 120;
 const FILE_LIMIT = 1000;
 const FILE_ROW_HEIGHT = 26;
+// A repository's heading in the branch scope: its name and branch, then the
+// base it is compared with.
+const GROUP_HEIGHT = 40;
 const BRANCH_LIMIT = 200;
 const PANEL_SPLIT_MIN = 540;
 // The TMR panel's width while the tab's Neovim pane (the tmr-nvim extension) is shown.
@@ -194,6 +197,10 @@ export default class Tmr extends View {
     this.history = null;
     this.nvimAvailable = false;
     this.compacted = false;
+    // The file list shows what the working tree has not committed, or
+    // (`sinceBranch`) what each branch changed since it left its base.
+    this.sinceBranch = false;
+    this.branchJob = null;
     if (checking()) return;
     // The widths a drag left behind, kept as the scope choice is.
     this.columns = {};
@@ -204,6 +211,7 @@ export default class Tmr extends View {
     if (this.diffView) {
       const repo = this.diffView.repo;
       const file = this.diffView.file;
+      this.sinceBranch = Boolean(this.diffView.sinceBranch);
       if (repo?.root && file?.path) this.selectFile(repo, file, cx);
       return;
     }
@@ -384,6 +392,82 @@ export default class Tmr extends View {
     this.refresh(cx);
   }
 
+  // The file list shows what the working tree has not committed, or what each
+  // branch changed since it left its base.
+  setSinceBranch(sinceBranch, cx) {
+    if (this.sinceBranch === sinceBranch || this.mode === "files") return;
+    this.sinceBranch = sinceBranch;
+    this.showUpdateReport = false;
+    this.branchPicker = null;
+    this.history = null;
+    this.clearPreview();
+    if (sinceBranch) this.loadBranch(cx);
+    else this.branchJob = null;
+    cx.notify();
+  }
+
+  // The files of a repository as the current scope lists them.
+  filesOf(repo) {
+    return this.sinceBranch && repo?.kind === "git" ? repo.branch?.files : repo?.files;
+  }
+
+  // What a repository says where the branch scope lists no file for it.
+  branchNote(repo) {
+    if (repo.kind !== "git") return "Branch changes need a Git checkout.";
+    if (repo.error) return repo.error;
+    if (!repo.branch || repo.branch.loading) return "Reading the branch…";
+    return repo.branch.note ?? "No changes since the branch point.";
+  }
+
+  // What a repository's branch is compared with, and how far it has gone.
+  branchSummary(repo) {
+    const branch = repo.branch;
+    if (!branch?.point) return "";
+    return "vs " + branch.base + " · " + (branch.commits === 1 ? "1 commit" : (branch.commits ?? 0) + " commits");
+  }
+
+  // The file list's scope. Only a Git checkout has the second.
+  renderChangesScope(t) {
+    return h_flex().gap(3).flex_none()
+      .child(action("tmr-changes-working", "Working tree", t, (_event, cx) => this.setSinceBranch(false, cx), true, !this.sinceBranch))
+      .child(action("tmr-changes-branch", "Branch", t, (_event, cx) => this.setSinceBranch(true, cx), true, this.sinceBranch));
+  }
+
+  // What each Git checkout's branch changed since it left its base. It is read
+  // while the branch scope is on, and again after every scan, not with every
+  // scan: it is four more Git processes per repository.
+  loadBranch(cx) {
+    const repos = this.results.filter(repo => repo.kind === "git" && !repo.error);
+    const job = {};
+    this.branchJob = job;
+    for (const repo of repos) repo.branch = { ...(repo.branch ?? {}), loading: true };
+    cx.notify();
+    cx.spawn(async cx => {
+      let cursor = 0;
+      await Promise.all(Array.from({ length: Math.min(STATUS_WORKERS, repos.length) }, async () => {
+        while (cursor < repos.length) {
+          if (this.branchJob !== job) return;
+          const repo = repos[cursor++];
+          try {
+            repo.branch = await branchChanges(exec, repo);
+          } catch (error) {
+            repo.branch = { base: null, point: null, note: errorMessage(error), files: [], lineStats: new Map() };
+          }
+          this.notifySoon(cx);
+        }
+      }));
+      if (this.branchJob !== job) return;
+      this.branchJob = null;
+      const selected = this.results.find(repo => repo.root === this.repoRoot);
+      if (this.selectedFile) {
+        const file = this.filesOf(selected)?.find(file => file.path === this.selectedFile);
+        if (file) this.selectFile(selected, file, cx);
+        else this.selectRepo(this.repoRoot);
+      }
+      cx.notify();
+    });
+  }
+
   // A redraw repaints the whole window, so progress inside a scan is coalesced.
   notifySoon(cx) {
     if (this.notifyPending) return;
@@ -429,7 +513,8 @@ export default class Tmr extends View {
           }
         }
         const selected = this.results.find(repo => repo.root === this.repoRoot);
-        if (this.selectedFile) {
+        // The branch scope's files are read after this scan (`loadBranch`).
+        if (this.selectedFile && !this.sinceBranch) {
           const file = selected?.files?.find(file => file.path === this.selectedFile);
           if (file) this.selectFile(selected, file, cx);
           else this.selectRepo(this.repoRoot);
@@ -439,6 +524,7 @@ export default class Tmr extends View {
           this.scanJob = null;
           this.loading = false;
           this.nextRefresh = Date.now() + REFRESH_INTERVAL;
+          if (this.sinceBranch) this.loadBranch(cx);
           cx.notify();
         }
       }
@@ -497,6 +583,7 @@ export default class Tmr extends View {
           scoped = [{ root, label: name, kind: top ? "git" : "files", name, expectedBranch: null }];
         }
         this.workspaceDirectory = start;
+        if (this.mode === "files") this.sinceBranch = false;
         const previous = new Map(this.results.map(repo => [repo.root, repo]));
         const repos = scoped.map(repo => {
           const old = previous.get(repo.root);
@@ -526,7 +613,8 @@ export default class Tmr extends View {
         if (this.scanJob !== job) return;
         if (!this.repoRoot) this.selectRepo((repos.find(repo => repo.files?.length) ?? repos[0])?.root);
         const selected = repos.find(repo => repo.root === this.repoRoot);
-        if (this.selectedFile) {
+        // The branch scope's files are read after this scan (`loadBranch`).
+        if (this.selectedFile && !this.sinceBranch) {
           const file = selected?.files?.find(file => file.path === this.selectedFile);
           if (file) this.selectFile(selected, file, cx);
           else this.selectRepo(this.repoRoot);
@@ -544,6 +632,7 @@ export default class Tmr extends View {
           this.scanJob = null;
           this.loading = false;
           this.nextRefresh = Date.now() + REFRESH_INTERVAL;
+          if (this.sinceBranch) this.loadBranch(cx);
           cx.notify();
         }
       }
@@ -914,7 +1003,10 @@ export default class Tmr extends View {
     cx.spawn(async cx => {
       let text;
       try {
-        text = await fileDiff(exec, readTextFile, repo, file);
+        // The branch scope shows one patch, from the commit the branch
+        // started at; the working tree keeps its staged and unstaged sections.
+        const point = this.sinceBranch ? (repo.branch?.point ?? this.diffView?.point ?? null) : null;
+        text = point ? await branchFileDiff(exec, readTextFile, repo, point, file) : await fileDiff(exec, readTextFile, repo, file);
       } catch (error) {
         text = errorMessage(error);
       }
@@ -935,9 +1027,15 @@ export default class Tmr extends View {
   renderRepositoryList(t, fileCount) {
     if (!this.mode) return message(this.note || (this.loading ? "Reading the workspace…" : "Open a Herdr workspace with a local folder."), t);
 
+    const branch = this.sinceBranch && this.mode !== "files";
+    const git = this.results.filter(repo => repo.kind === "git");
+    const branchCount = git.reduce((total, repo) => total + (repo.branch?.files?.length ?? 0), 0);
+    // "…" while it is read, "—" until the scope has been opened once.
+    const branchState = git.some(repo => repo.branch?.loading) ? "…" : git.some(repo => repo.branch) ? String(branchCount) : "—";
+
     return v_flex().p(5)
       .child(h_flex().id("all-changes").px(8).py(7).gap(6).items_center().rounded(5)
-        .when(this.allChanges, row => row.bg(t.selected))
+        .when(this.allChanges && !this.sinceBranch, row => row.bg(t.selected))
         .hover(row => row.bg(t.hover)).cursor_pointer()
         .on_click((_event, cx) => {
           if (this.switching) return;
@@ -945,14 +1043,31 @@ export default class Tmr extends View {
           this.showRepositories = false;
           this.branchPicker = null;
           this.history = null;
+          this.setSinceBranch(false, cx);
           cx.notify();
         })
         .child(div().flex_1().font_medium().child(this.mode === "files" ? "All files" : "All changes"))
         .child(div().flex_none().text_size(11).text_color(fileCount ? t.accent : t.muted).child(String(fileCount))))
+      .when(this.mode !== "files", el => el.child(h_flex().id("branch-changes").px(8).py(7).gap(6).items_center().rounded(5)
+        .when(this.allChanges && this.sinceBranch, row => row.bg(t.selected))
+        .hover(row => row.bg(t.hover)).cursor_pointer()
+        .on_click((_event, cx) => {
+          if (this.switching) return;
+          this.allChanges = true;
+          this.showRepositories = false;
+          this.branchPicker = null;
+          this.history = null;
+          this.setSinceBranch(true, cx);
+          cx.notify();
+        })
+        .child(div().flex_1().font_medium().child("Branch changes"))
+        .child(div().flex_none().text_size(11).text_color(branchCount ? t.accent : t.muted).child(branchState))))
       .when(!this.results.length && !this.allChanges, el => el.child(message(this.emptyScopeMessage(), t)))
       .children(this.results.map(repo => {
-        const count = repo.files?.length ?? 0;
-        const state = repo.error ? "Error" : repo.files ? String(count) : repo.pending ? "…" : "—";
+        const files = this.filesOf(repo);
+        const count = files?.length ?? 0;
+        const reading = branch ? repo.kind === "git" && Boolean(repo.branch?.loading) : repo.pending;
+        const state = repo.error ? "Error" : reading ? "…" : files ? String(count) : "—";
         return v_flex().id("repo/" + repo.root).px(8).py(6).gap(2).rounded(5)
           .when(!this.allChanges && repo.root === this.repoRoot, el => el.bg(t.selected))
           .hover(el => el.bg(t.hover)).cursor_pointer()
@@ -1018,11 +1133,13 @@ export default class Tmr extends View {
 
   openDiffDialog(repo, file) {
     openOverlay({ mod: "tmr", kind: "dialog", width: 0.84, height: 0.82,
-      props: { diffView: { repo: { root: repo.root, label: repo.label, kind: repo.kind }, file } } });
+      props: { diffView: { repo: { root: repo.root, label: repo.label, kind: repo.kind }, file,
+        sinceBranch: this.sinceBranch && Boolean(repo.branch?.point), point: repo.branch?.point ?? null } } });
   }
 
   renderFileRow(repo, file, t) {
-    const stats = repo.lineStats?.get(repo.kind === "svn" ? file.path.replaceAll("\\", "/") : file.path);
+    const stats = (this.sinceBranch ? repo.branch?.lineStats : repo.lineStats)
+      ?.get(repo.kind === "svn" ? file.path.replaceAll("\\", "/") : file.path);
     const empty = repo.kind === "svn" && file.code[0] === "." && file.code[1] !== "S" ? "Properties" : "—";
     return fileRow(file, stats, this.repoRoot === repo.root && this.selectedFile === file.path, empty, t);
   }
@@ -1030,11 +1147,14 @@ export default class Tmr extends View {
   renderAllChanges(t) {
     const rows = [];
     let errors = 0;
+    const branch = this.sinceBranch && this.mode !== "files";
     for (const repo of this.results) {
       if (repo.error) errors++;
-      if (!repo.files?.length) continue;
-      rows.push({ key: JSON.stringify([repo.root]), repo });
-      for (const file of repo.files) {
+      const files = this.filesOf(repo) ?? [];
+      if (!branch && !files.length) continue;
+      rows.push({ key: JSON.stringify([repo.root]), repo, count: files.length });
+      if (branch && !files.length) rows.push({ key: JSON.stringify([repo.root, "note"]), repo, note: this.branchNote(repo) });
+      for (const file of files) {
         rows.push({ key: JSON.stringify([repo.root, file.path]), repo, file });
       }
     }
@@ -1045,15 +1165,28 @@ export default class Tmr extends View {
     const id = "tmr-all-files";
 
     return v_flex().size_full().min_h(0)
-      .child(div().flex_none().px(10).py(7).border_b(1).border_color(t.border).font_semibold().child(plain ? "All files" : "All changes"))
+      .child(h_flex().flex_none().px(10).py(7).gap(8).items_center().border_b(1).border_color(t.border)
+        .child(div().flex_1().min_w(0).truncate().font_semibold().child(plain ? "All files" : branch ? "Branch changes" : "All changes"))
+        .when(this.mode !== "files", el => el.child(this.renderChangesScope(t))))
       .child(rows.length === 0 ? message(empty, t) : div().flex_1().min_h(0).relative()
-        .child(v_virtual_list(id, rows.length, FILE_ROW_HEIGHT, i => rows[i].key,
-          range => rows.slice(range.start, range.end).map(({ repo, file }) => file
+        .child(v_virtual_list(id, rows.length, branch ? rows.map(row => row.file || row.note ? FILE_ROW_HEIGHT : GROUP_HEIGHT) : FILE_ROW_HEIGHT,
+          i => rows[i].key,
+          range => rows.slice(range.start, range.end).map(({ repo, file, note, count }) => file
             ? this.renderFileRow(repo, file, t)
-            : h_flex().h(FILE_ROW_HEIGHT).px(8).gap(6).items_center().bg(t.raised)
-              .child(div().flex_1().min_w(0).truncate().font_medium().child(repo.label))
-              .when(Boolean(repo.branchName), el => el.child(revisionLabel(repo, t).text_size(11).max_w("55%")))
-              .child(div().flex_none().text_size(11).text_color(t.muted).child(String(repo.files.length)))))
+            : note
+              ? h_flex().h(FILE_ROW_HEIGHT).px(8).items_center().text_size(11).text_color(t.muted)
+                .child(div().min_w(0).truncate().child(note))
+              : branch
+                ? v_flex().h(GROUP_HEIGHT).flex_none().justify_center().px(8).gap(1).bg(t.raised)
+                  .child(h_flex().gap(6).items_center()
+                    .child(div().flex_1().min_w(0).truncate().font_medium().child(repo.label))
+                    .when(Boolean(repo.branchName), el => el.child(revisionLabel(repo, t).text_size(11).max_w("55%")))
+                    .child(div().flex_none().text_size(11).text_color(t.muted).child(String(count))))
+                  .when(Boolean(this.branchSummary(repo)), el => el.child(div().text_size(11).text_color(t.dim).truncate().child(this.branchSummary(repo))))
+                : h_flex().h(FILE_ROW_HEIGHT).px(8).gap(6).items_center().bg(t.raised)
+                  .child(div().flex_1().min_w(0).truncate().font_medium().child(repo.label))
+                  .when(Boolean(repo.branchName), el => el.child(revisionLabel(repo, t).text_size(11).max_w("55%")))
+                  .child(div().flex_none().text_size(11).text_color(t.muted).child(String(count)))))
           .size_full().on_item_click((key, cx) => {
             const row = rows.find(row => row.key === key);
             if (row?.file) this.openFile(row.repo, row.file, cx);
@@ -1063,10 +1196,12 @@ export default class Tmr extends View {
   }
 
   renderFiles(repo, t) {
-    const files = repo.files ?? [];
+    const branch = this.sinceBranch && repo.kind === "git";
+    const files = this.filesOf(repo) ?? [];
     const plain = repo.kind === "files";
-    const status = repo.error || (repo.pending ? (plain ? "Reading the folder…" : "Reading repository status…")
-      : plain ? "This folder has no files." : "No local changes.");
+    const status = branch ? this.branchNote(repo)
+      : repo.error || (repo.pending ? (plain ? "Reading the folder…" : "Reading repository status…")
+        : plain ? "This folder has no files." : "No local changes.");
     const list = files.length === 0 ? message(status, t)
       : v_flex().children(files.slice(0, FILE_LIMIT).map(file =>
         this.renderFileRow(repo, file, t).id("file/" + file.path)
@@ -1086,7 +1221,9 @@ export default class Tmr extends View {
             action("rebase-repository", "Rebase", t, (_event, cx) => this.runRepos("rebase", repo.root, cx),
               !this.busy && !this.loading)))
           .when(repo.kind === "git" && !repo.error, el => el.child(
-            action("open-history", "History", t, (_event, cx) => this.openHistory(repo, cx), !this.busy)))))
+            action("open-history", "History", t, (_event, cx) => this.openHistory(repo, cx), !this.busy))))
+          .when(repo.kind === "git", el => el.child(this.renderChangesScope(t)))
+        .when(branch, el => el.child(div().text_size(11).text_color(t.muted).truncate().child(this.branchSummary(repo)))))
       .child(div().flex_1().min_h(0).relative()
         .child(scroll("tmr-files/" + repo.root, list)))
       .when(files.length > FILE_LIMIT, el => el.child(message("Showing the first " + FILE_LIMIT + " of " + files.length + " changed files.", t)));
@@ -1099,7 +1236,7 @@ export default class Tmr extends View {
     const split = mode === "split";
     const { shown, width } = diffLayout(this.preview, this, split);
     const id = "tmr-diff/" + mode;
-    const file = repo.files?.find(file => file.path === this.selectedFile);
+    const file = this.filesOf(repo)?.find(file => file.path === this.selectedFile);
     const selected = this.panel && file;
     const openable = file && !/[D!~]/.test(file.code);
     return v_flex().id("tmr-diff-preview").size_full().min_h(0).min_w(0)
@@ -1111,6 +1248,8 @@ export default class Tmr extends View {
       })
       .child(v_flex().flex_none().min_w(0).px(10).py(6).gap(6).border_b(1).border_color(t.border)
         .child(div().font_semibold().truncate().child(this.allChanges || this.diffView ? repo.label + " / " + this.selectedFile : this.selectedFile))
+        .when(this.sinceBranch && !this.diffView && Boolean(repo.branch?.point), el => el.child(
+          div().text_size(11).text_color(t.muted).truncate().child(this.branchSummary(repo))))
         .child(h_flex().gap(4).items_center()
           .children([["unified", "Unified"], ["split", "Split"]].map(([value, label]) =>
             action("diff-" + value, label, t, () => setShared(modeKey, value), true, mode === value)))

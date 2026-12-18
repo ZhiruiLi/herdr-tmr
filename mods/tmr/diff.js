@@ -29,7 +29,7 @@ export function previewRows(text) {
       rows.push({ kind: "context", old: oldLine++, new: newLine++, text: line.slice(1) });
       oldLeft--;
       newLeft--;
-    } else if (line === "Staged" || line === "Working tree" || line === "Untracked") {
+    } else if (line === "Staged" || line === "Working tree" || line === "Untracked" || line === "Since branch point") {
       rows.push({ kind: "section", text: line });
     } else if (line && !/^(?:diff --git |index [0-9a-f]+\.\.|--- |\+\+\+ |Index: |={5,}$)/.test(line)) {
       rows.push({ text: line });

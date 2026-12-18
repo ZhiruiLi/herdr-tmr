@@ -425,6 +425,101 @@ export async function rebaseRepository(exec, repo, repos) {
 
 const COMMIT = /^[0-9a-f]{40,64}$/i;
 
+// Where a checkout's branch started: the ref it is compared with, the commit
+// the two diverged at (`point`), and how many commits each side has since.
+// `point` is null, with a `note`, when there is nothing to compare with.
+// Nothing is fetched: the refs are the ones the checkout already has.
+export async function branchPoint(exec, repo) {
+  await assertGitRoot(exec, repo);
+  const git = args => command(exec, repo, "git", [...GIT_READ, ...args]);
+  const head = await exec("git", [...GIT_READ, "symbolic-ref", "--quiet", "HEAD"], { cwd: repo.root, timeout: 20000 });
+  if (head.code === 1) return { base: null, point: null, note: "Check out a branch to see what it changed." };
+  if (head.code !== 0) throw new Error(head.stderr.trim() || "Cannot read the current Git branch.");
+  const branch = head.stdout.trim();
+  const expected = repo.expectedBranch;
+  const output = await git(["for-each-ref", "--format=" + REF_FIELDS, branch, ...(expected ? [LOCAL_REF + expected] : [])]);
+  const fields = new Map(output.split(/\r?\n/).filter(Boolean).map(line => line.split("\0")).map(parts => [parts[0], parts]));
+  const [, , currentRemote, currentRemoteRef, currentUpstream] = fields.get(branch) ?? [];
+  const configured = expected ? fields.get(LOCAL_REF + expected) : null;
+
+  // The configured branch as its remote tracks it, else as the checkout has
+  // it; without a configured branch, the current branch's own upstream.
+  const candidates = [];
+  if (expected) {
+    const [, , remote, remoteRef, upstream] = configured ?? [];
+    if (configured && remote === "." && remoteRef) {
+      candidates.push(remoteRef);
+    } else if (configured && upstream?.startsWith(REMOTE_REF)) {
+      candidates.push(upstream);
+    } else {
+      const fallback = remote || (currentRemote && currentRemote !== "." ? currentRemote : "origin");
+      candidates.push(REMOTE_REF + fallback + "/" + expected);
+      if (fallback !== "origin") candidates.push(REMOTE_REF + "origin/" + expected);
+    }
+    if (configured) candidates.push(LOCAL_REF + expected);
+  } else if (currentRemote === "." && currentRemoteRef) {
+    candidates.push(currentRemoteRef);
+  } else if (currentUpstream?.startsWith(REMOTE_REF)) {
+    candidates.push(currentUpstream);
+  }
+
+  let base = null;
+  for (const candidate of candidates) {
+    const found = await exec("git", [...GIT_READ, "rev-parse", "--verify", "--quiet", candidate + "^{commit}"],
+      { cwd: repo.root, timeout: 20000 });
+    if (found.code === 0) {
+      base = candidate;
+      break;
+    }
+  }
+  if (!base) {
+    return { base: null, point: null, note: expected ? "The configured branch " + expected + " is not in this checkout."
+      : "This branch has no upstream to compare with." };
+  }
+  const merge = await exec("git", [...GIT_READ, "merge-base", "HEAD", base], { cwd: repo.root, timeout: 20000 });
+  if (merge.code !== 0) return { base: refLabel(base), point: null, note: "No common history with " + refLabel(base) + "." };
+  const point = merge.stdout.trim();
+  const counts = (await git(["rev-list", "--left-right", "--count", base + "...HEAD"])).trim().split(/\s+/).map(Number);
+  return { base: refLabel(base), point, commits: counts[1] ?? 0, behind: counts[0] ?? 0 };
+}
+
+// What a checkout's branch changed since it left its base: the files that
+// differ between the commit it started at and the working tree, with their
+// line statistics. Untracked files are not in a diff; they come from the
+// status scan, with the counts it read for them.
+export async function branchChanges(exec, repo) {
+  const start = await branchPoint(exec, repo);
+  if (!start.point) return { ...start, files: [], lineStats: new Map() };
+  const [statuses, counts] = await Promise.all([
+    command(exec, repo, "git", [...GIT_DIFF, "--name-status", "--no-renames", "-z", start.point]),
+    command(exec, repo, "git", [...GIT_DIFF, "--no-renames", "--numstat", "-z", start.point])
+  ]);
+  if (!statuses.endsWith("\0") || (counts && !counts.endsWith("\0"))) throw new Error("Incomplete Git diff output");
+  const entries = statuses.split("\0").filter(Boolean);
+  const files = [];
+  for (let index = 0; index + 1 < entries.length; index += 2) files.push({ path: entries[index + 1], code: entries[index] });
+  const lineStats = new Map();
+  for (const row of counts.split("\0")) {
+    const fields = /^(\d+|-)\t(\d+|-)\t([\s\S]+)$/.exec(row);
+    if (fields) addStats(lineStats, fields[3], fields[1], fields[2]);
+  }
+  for (const file of files) if (file.code.includes("U") || file.code === "AA" || file.code === "DD") lineStats.delete(file.path);
+  for (const file of repo.files ?? []) {
+    if (!file.untracked) continue;
+    files.push({ path: file.path, code: "??", untracked: true });
+    const stats = repo.lineStats?.get(file.path);
+    if (stats) lineStats.set(file.path, stats);
+  }
+  return { ...start, files, lineStats };
+}
+
+// One file between the commit a branch started at and the working tree.
+export async function branchFileDiff(exec, read, repo, point, file) {
+  if (file.untracked) return fileDiff(exec, read, repo, file);
+  const text = await command(exec, repo, "git", [...GIT_DIFF, point, "--", file.path]);
+  return text ? "Since branch point\n" + text : "";
+}
+
 export async function gitHistory(exec, repo, { skip = 0, limit = 200 } = {}) {
   await assertGitRoot(exec, repo);
   const text = await command(exec, repo, "git", [

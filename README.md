@@ -22,6 +22,16 @@ TMR searches upward from the space's folder for the nearest `tmr.yml` and works 
 
 A `tmr.yml` that cannot be parsed is reported as an error instead of falling back.
 
+## Branch changes
+
+The file list has two scopes, switched with the **Working tree** and **Branch** buttons in its header, or with **All changes** and **Branch changes** in the sidebar for the whole workspace. **Working tree** lists what is not committed yet. **Branch** lists what each branch changed since it left its base, which is what a branch adds on top of the branch it started from, committed and not yet committed together.
+
+The base is the project's `revision` in `tmr.yml` as its remote tracks it, for example `origin/master`, else the configured branch as the checkout has it. Without a manifest it is the current branch's upstream. Nothing is fetched, so a remote-tracking branch is as of the last fetch. The branch point is where the branch and its base diverged.
+
+Each repository shows its branch, the base it is compared with and the number of commits it has on top of the branch point, then the files that differ between the branch point and the working tree with their added and removed line counts. Select a file to read one patch from the branch point to the working tree; untracked files are shown as additions. A repository with nothing to compare with, such as a detached HEAD, a branch without an upstream, a configured branch that is not in the checkout, or unrelated histories, says so in place of its files.
+
+This is read when the scope is opened and again after each scan, not with every scan, so the normal refresh stays as fast as before.
+
 ## Switch a branch
 
 TMR compares the current Git branch with the corresponding project's `revision` in `tmr.yml`. A matching branch uses the normal text color. A different branch uses the Herdr theme's accent color in the repository list, the single-repository header, and the **All changes** group headings. Hover over the version line in the repository list or single-repository header to see the configured branch. For example, `revision: release/main` and `revision: refs/heads/release/main` both refer to the local branch `release/main`.
