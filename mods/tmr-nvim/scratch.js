@@ -79,9 +79,14 @@ export async function toggleScratch(tab, path, cx) {
     // it did, through its request file.
     await send(nvim.bin, address, `v:lua.require('tmr-nvim').scratch_buffer_toggle(${luaString(path)}, ${started ? "v:true" : "v:false"})`, { once: true, cx });
   } catch (error) {
-    // The nvim was closed while the notes were being opened: not an error.
-    if (!terminalOf(tab)) return;
     const why = String(error?.message ?? error);
+    // The nvim went while it was asked, or as it answered (it ends with the
+    // notes it was started for): the app's list still shows it for a moment.
+    // Not an error.
+    if (/closed by the peer|connection closed|EOF/i.test(why)) {
+      for (let waited = 0; waited < 1500 && terminalOf(tab); waited += 100) await cx.sleep(100);
+    }
+    if (!terminalOf(tab)) return;
     // A Neovim started before the plugin opened the notes as a buffer has no
     // such function. It is not asked for the old thing, which would close a
     // tab: restarting that Neovim is what brings the new one.

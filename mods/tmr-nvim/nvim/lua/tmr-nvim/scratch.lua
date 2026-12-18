@@ -234,8 +234,20 @@ function M.close_buffer()
   end
   if prev then
     vim.api.nvim_win_set_buf(win, prev)
-  elseif own and pcall(vim.api.nvim_win_call, win, function() vim.cmd("quit") end) then
-    -- The window is gone; with it the last one, so is the Neovim.
+  elseif own then
+    -- The window closes once this call has answered: a Neovim that quits
+    -- while it is asked something cannot reply. With it the last window, the
+    -- Neovim goes too. A quit that is refused (another window has unsaved
+    -- changes) leaves an empty buffer in its place.
+    vim.schedule(function()
+      if not vim.api.nvim_win_is_valid(win) then return end
+      local quit = pcall(vim.api.nvim_win_call, win, function() vim.cmd("quit") end)
+      if not quit and vim.api.nvim_win_is_valid(win) then
+        pcall(vim.api.nvim_win_call, win, function() vim.cmd("enew") end)
+        pcall(vim.api.nvim_win_del_var, win, PREV)
+        pcall(vim.api.nvim_win_del_var, win, OWN)
+      end
+    end)
     return true
   else
     vim.api.nvim_win_call(win, function() vim.cmd("enew") end)
